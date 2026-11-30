@@ -1,4 +1,5 @@
 use crate::plan::domain::Task;
+use crate::plan::engine::{PlanEngine, StatusQuery};
 
 use super::{PlanError, PlanUseCases};
 
@@ -10,7 +11,12 @@ impl PlanUseCases {
     /// Preserve the extensible query projection; no transport response is
     /// decoded back into domain state. Optional request counts share ownership.
     pub fn status(&self) -> Result<serde_json::Value, PlanError> {
-        let mut status = self.lock()?.status();
+        self.status_page(&StatusQuery::default())
+    }
+
+    pub fn status_page(&self, query: &StatusQuery) -> Result<serde_json::Value, PlanError> {
+        let mut status =
+            PlanEngine::status_page(self.lock()?.plan(), query).map_err(PlanError::InvalidArgs)?;
         // Never hold the plan lock while acquiring the request lock. The
         // inbox is observed before it is counted, like the plan above.
         if let Some(request) = &self.request

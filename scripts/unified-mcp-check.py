@@ -124,6 +124,60 @@ class UnifiedMcp(unittest.TestCase):
             client.close()
         self.directory.cleanup()
 
+    def test_large_roadmap_refresh_from_planning_connection(self):
+        client = Connection(self.root, self.base / "state", "planning")
+        self.clients.append(client)
+        call = client.operation
+        ids = [f"roadmap-{i:03}" for i in range(1, 151)]
+        target = ids[142]
+        for priority, task_id in enumerate(ids):
+            call("plan_add_task", {
+                "id": task_id, "title": f"Review quest {priority + 1}",
+                "priority": priority, "feature": "Quests",
+                "acceptance": ["Follow New World quest progression." if task_id == target
+                               else "Follow the agreed quest progression."],
+            })
+        first = call("plan_status", {})
+        self.assertNotIn(target, [r["id"] for r in first["tasks"]])
+        query = {"query": "new world"}
+        hits = call("plan_status", query)
+        self.assertEqual(hits["match_count"], 1)
+        self.assertEqual(hits["tasks"][0]["id"], target)
+        self.assertIn("New World", hits["tasks"][0]["excerpt"])
+        self.assertIsNone(hits["next_page"])
+        fields = {"ids": [target], "fields": ["acceptance"]}
+        self.assertIn("New World", call("plan_get", fields)["records"][0]["acceptance"][0])
+        note = call("decision_record", {
+            "purpose": "Record the combat exception", "context": "The owner clarified game references.",
+            "thought": "The quest criterion conflicts with that direction.",
+            "outcome": "New World guides combat. WoW guides quest progression.",
+            "rationale": "Apply the owner's correction to quests.", "estimated_total": 1,
+            "next_action": "Correct and link the affected quest.",
+        })["note"]
+        corrected = ["Follow WoW quest progression."]
+        call("plan_update_task", {"id": target, "acceptance": corrected})
+        call("plan_link", {"id": target, "ref": f"decision:{note}"})
+        receipt = call("plan_record_refresh", {"summary": "Corrected quest progression.", "notes": [note]})
+        self.assertTrue(receipt["value"]["recorded"])
+        self.assertEqual(call("plan_get", fields)["records"][0]["acceptance"], corrected)
+        self.assertEqual(call("plan_status", query)["match_count"], 0)
+
+        stale = client.execute("return magistr.call('plan_status'," + json.dumps(first["next_page"]) + ");")
+        self.assertFalse(stale["ok"], stale)
+        unknown = client.execute("return magistr.call('plan_status',{offset:60});")
+        self.assertFalse(unknown["ok"], unknown)
+        self.assertIn("cursor", json.dumps(unknown))
+        args, visited = {}, []
+        while args is not None:
+            page = call("plan_status", args)
+            self.assertEqual(page["match_count"], len(ids))
+            visited.extend(row["id"] for row in page["tasks"])
+            self.assertLessEqual(len(visited), len(ids))
+            args = page["next_page"]
+        self.assertEqual(visited, ids)
+        self.assertFalse((self.root / "PLAN.md").exists())
+        self.assertFalse((self.root / "PLAN.json").exists())
+
     def test_planning_authority_checks_each_composed_effect(self):
         c = Connection(self.root, self.base / "state", "planning")
         self.clients.append(c)

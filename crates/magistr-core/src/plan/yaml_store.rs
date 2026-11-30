@@ -111,20 +111,14 @@ impl YamlStore {
     /// Writes `PLAN.md` in the project root (parent of `.magistr-plan.yml`).
     pub fn export_markdown(&self) -> Result<PathBuf> {
         let project_root = self.yaml_path.parent().unwrap_or(Path::new("."));
-        let policy_root = if project_root
-            .file_name()
-            .is_some_and(|name| name == ".magistr")
-        {
-            project_root.parent().unwrap_or(project_root)
-        } else {
-            project_root
-        };
-        super::ensure_file_export_allowed(policy_root)?;
-        let md_path = project_root.join("PLAN.md");
+        super::ensure_file_export_allowed(project_root)?;
         let content = super::markdown_gen::render(self.index.plan());
-        super::ensure_file_export_allowed(policy_root)?;
-        atomic_write(&md_path, &content)?;
-        Ok(md_path)
+        magistr_engine::native::write_plan_file(
+            project_root,
+            magistr_engine::native::ExportFormat::Markdown,
+            &content,
+        )
+        .map_err(|error| MagistrError::Config(error.to_string()))
     }
 
     /// Reload from disk (e.g., after external edit detected by watcher).

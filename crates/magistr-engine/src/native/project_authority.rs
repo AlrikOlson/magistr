@@ -196,7 +196,7 @@ impl ProjectAuthority {
     /// Compose an MCP adapter over an already-admitted execution view.
     #[must_use]
     pub fn mcp_service(engines: &NativeEngines) -> UnifiedService {
-        engines.services().unified()
+        engines.services().unified(engines.config().project_root())
     }
 
     /// Open the native engines under this admission for an MCP transport:

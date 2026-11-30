@@ -109,11 +109,13 @@ impl FamilyServices {
     }
 
     /// The MCP transport's view of the same services.
-    pub(crate) fn unified(&self) -> UnifiedService {
+    pub(crate) fn unified(&self, working_copy: &std::path::Path) -> UnifiedService {
         UnifiedService::new(
             DecisionService::from_use_cases(self.decision.clone()),
             RunService::from_use_cases(self.run.clone()),
-            PlanService::from_use_cases(self.plan.clone()),
+            PlanService::from_use_cases(self.plan.clone())
+                .with_workspace_root(working_copy)
+                .expect("an admitted execution has a working-copy path"),
             RequestService::from_use_cases(self.request.clone()),
         )
     }

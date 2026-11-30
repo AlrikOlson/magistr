@@ -16,6 +16,8 @@ use magistr_workflow_contracts::Observed;
 pub use mutation_error::PlanMutationError;
 mod proposal_resolution;
 mod readiness;
+mod status;
+pub use status::StatusQuery;
 
 use magistr_workflow_contracts::plan::next_ready;
 
@@ -1074,46 +1076,14 @@ impl PlanEngine {
         Self::status_of(&self.plan)
     }
 
-    /// The canonical status projection of one complete plan observation.
     pub fn status_of(plan: &Plan) -> serde_json::Value {
+        Self::status_page(plan, &StatusQuery::default()).expect("the default status query is valid")
+    }
+
+    pub fn status_page(plan: &Plan, query: &StatusQuery) -> Result<serde_json::Value, String> {
+        let page = query.page(plan)?;
         use TaskStatus::*;
         let count = |s: TaskStatus| plan.tasks.iter().filter(|c| c.status == s).count();
-
-        let summary = |c: &Task| {
-            let mut row = serde_json::json!({
-                "id": c.id,
-                "title": Self::truncate_title(&c.title),
-                "name": c.name,
-                "status": c.status,
-                "priority": c.priority,
-                "band": crate::infra::coerce::priority_band(c.priority),
-                "deps": c.deps,
-                "has_reprioritize_proposal": c.reprioritize.is_some(),
-                "has_status_proposal": c.status_proposal.is_some(),
-                "has_title_proposal": c.title_proposal.is_some(),
-            });
-            if let Some(b) = &c.waiting_on {
-                row["waiting_on"] = serde_json::json!(b.kind.as_wire());
-            }
-            if let Some(g) = &c.feature {
-                row["feature"] = serde_json::json!(g);
-            }
-            row
-        };
-
-        let mut active: Vec<&Task> = plan
-            .tasks
-            .iter()
-            .filter(|c| matches!(c.status, Idea | ToDo | InProgress | Waiting))
-            .collect();
-        active.sort_by_key(|c| c.priority);
-        let active_total = active.len();
-        let omitted_active = active_total.saturating_sub(Self::STATUS_LIST_CAP);
-        let tasks: Vec<_> = active
-            .iter()
-            .take(Self::STATUS_LIST_CAP)
-            .map(|c| summary(c))
-            .collect();
 
         let mut finished: Vec<&Task> = plan
             .tasks
@@ -1124,23 +1094,20 @@ impl PlanEngine {
         let recent_done: Vec<_> = finished
             .iter()
             .take(Self::STATUS_RECENT_DONE)
-            .map(|c| summary(c))
+            .map(|c| Self::task_summary(c))
             .collect();
-
-        let mut note = String::new();
-        if omitted_active > 0 {
-            note = format!(
-                "{omitted_active} more active task(s) not shown (cap {}); call plan_export for the full list.",
-                Self::STATUS_LIST_CAP
-            );
-        }
 
         let mut waiting_on = serde_json::Map::new();
         for kind in WaitingReason::ALL {
             waiting_on.insert(kind.as_wire().to_string(), serde_json::json!(0));
         }
         let mut waiting_on_total: u64 = 0;
-        for c in active.iter().filter(|c| c.waiting_on.is_some()) {
+        for c in plan
+            .tasks
+            .iter()
+            .filter(|c| c.status.is_active())
+            .filter(|c| c.waiting_on.is_some())
+        {
             let kind = c.waiting_on.as_ref().expect("filtered on is_some").kind;
             let slot = waiting_on
                 .get_mut(kind.as_wire())
@@ -1150,7 +1117,12 @@ impl PlanEngine {
         }
         waiting_on.insert("total".to_string(), serde_json::json!(waiting_on_total));
 
-        serde_json::json!({
+        let active_total = plan
+            .tasks
+            .iter()
+            .filter(|task| task.status.is_active())
+            .count();
+        Ok(serde_json::json!({
             "project_id": plan.project_id,
             "counts": {
                 "idea": count(Idea),
@@ -1164,11 +1136,13 @@ impl PlanEngine {
             },
             "next": next_ready(&plan.tasks, |c| c.readiness(|id| plan.tasks.iter().find(|dependency| dependency.id == id).map(|dependency| dependency.status)).is_ready(), |c| c.priority).map(|c| c.id.clone()),
             "active_total": active_total,
-            "omitted_active": omitted_active,
-            "tasks": tasks,
+            "omitted_active": active_total - page.active_shown,
+            "match_count": page.total,
+            "tasks": page.rows,
             "recent_done": recent_done,
-            "note": note,
-        })
+            "note": if page.next.is_some() { "More matches are not shown. Call plan_status with next_page." } else { "" },
+            "next_page": page.next,
+        }))
     }
 
     pub fn export(&self, format: &str) -> String {
@@ -1388,7 +1362,7 @@ impl PlanEngine {
         if ids.is_empty() {
             return Err(
                 "ids must name at least one task — plan_status lists the ids, \
-                 plan_export dumps every record"
+                 use its query or next_page to find more ids"
                     .to_string(),
             );
         }

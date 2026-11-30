@@ -14,6 +14,8 @@ pub enum PlanError {
     WorkspaceUnavailable,
     #[error("{0}")]
     ExportFailed(String),
+    #[error("{0}")]
+    ExportDisabled(String),
     #[error("plan engine mutex poisoned")]
     Poisoned,
     #[error("{0}")]
@@ -26,6 +28,7 @@ impl PlanError {
             Self::InvalidArgs(_) => "invalid_args",
             Self::InvalidState(_) => "invalid_state",
             Self::WorkspaceUnavailable => "workspace_unavailable",
+            Self::ExportDisabled(_) => "export_disabled",
             Self::ExportFailed(_) => "export_failed",
             Self::Poisoned => "internal_error",
             Self::Store(_) => "store_unavailable",

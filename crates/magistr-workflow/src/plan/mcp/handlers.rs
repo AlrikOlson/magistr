@@ -10,6 +10,7 @@ use crate::plan::application::{
     ExportRequest, FeatureView, PlanError, TaskDraft, TaskPatch, WaitingDraft,
 };
 use crate::plan::domain::TaskStatus;
+use crate::plan::engine::StatusQuery;
 
 impl PlanService {
     pub(crate) fn make_tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
@@ -552,7 +553,7 @@ impl PlanService {
 
     #[tool(
         name = "plan_status",
-        description = "Plan snapshot: status counts, the next-ready task id, and the priority-sorted task list.\n\nInputs: none.\n\nReturns: counts + next + tasks. Call this to reconstruct the plan after context loss.",
+        description = "Search titles, descriptions and acceptance. Filters: query (case-insensitive phrase), feature (exact), status (one lifecycle state; defaults to active tasks). Returns global counts, next ready id, match_count and up to 60 task summaries. Pass next_page directly back as arguments until null. After a stale cursor, repeat the initial query.",
         annotations(
             title = "Plan status",
             read_only_hint = true,
@@ -563,9 +564,9 @@ impl PlanService {
     )]
     pub async fn plan_status(
         &self,
-        Parameters(_): Parameters<NoArgs>,
+        Parameters(query): Parameters<StatusQuery>,
     ) -> Result<CallToolResult, ErrorData> {
-        Self::present(self.application.status())
+        Self::present(self.application.status_page(&query))
     }
 
     #[tool(
@@ -602,7 +603,7 @@ impl PlanService {
 
     #[tool(
         name = "plan_get",
-        description = "Read full stored records — description, content, acceptance, deps, refs — for selected tasks. plan_status omits these bodies; plan_export writes the whole database.\n\nInputs: ids (string[], required, at most 20 DISTINCT ids; repeats are answered once); fields (string[], optional) projects each record, e.g. ['content'] or ['acceptance','deps'].\n\nReturns: { records, returned, unknown, fields }. Records come back in the order you named them.\n\nPitfalls: nothing here fails quietly. Over the cap is an ERROR, not a short answer; an id matching no task is listed in `unknown` rather than omitted, so you can tell 'no such task' from 'that task has no summary'; and an unrecognised field name is refused with the full vocabulary rather than ignored. `id` is returned whatever you project.",
+        description = "Read stored tasks in the requested order. Use plan_status to find ids. Supply up to 20 distinct ids and optional fields such as content, acceptance or deps. Returns records, returned, unknown and fields. Each record includes its id. Unknown fields and excess ids are refused.",
         annotations(
             title = "Get tasks by id",
             read_only_hint = true,
@@ -1385,7 +1386,7 @@ mod tests {
 
         // Nothing was created — not even an unassigned fallback.
         let status = svc
-            .plan_status(Parameters(NoArgs {}))
+            .plan_status(Parameters(StatusQuery::default()))
             .await
             .unwrap()
             .structured_content
@@ -1627,7 +1628,7 @@ mod tests {
         assert_eq!(after_next["id"], "bill-1");
 
         let status = svc
-            .plan_status(Parameters(NoArgs {}))
+            .plan_status(Parameters(StatusQuery::default()))
             .await
             .unwrap()
             .structured_content
@@ -1641,7 +1642,7 @@ mod tests {
     async fn compact_task_summaries_carry_the_feature() {
         let svc = svc_with_features();
         let status = svc
-            .plan_status(Parameters(NoArgs {}))
+            .plan_status(Parameters(StatusQuery::default()))
             .await
             .unwrap()
             .structured_content
@@ -1675,7 +1676,10 @@ mod tests {
 
         let svc = PlanService::new(PlanEngine::new("p".into()), completion())
             .with_request(Arc::new(Mutex::new(se)));
-        let res = svc.plan_status(Parameters(NoArgs {})).await.unwrap();
+        let res = svc
+            .plan_status(Parameters(StatusQuery::default()))
+            .await
+            .unwrap();
         let sc = res.structured_content.expect("structured content");
         assert_eq!(sc["ready_requests"], 1);
     }
@@ -1868,7 +1872,10 @@ mod tests {
     async fn plan_status_omits_count_when_request_unwired() {
         use crate::plan::engine::PlanEngine;
         let svc = PlanService::new(PlanEngine::new("p".into()), completion());
-        let res = svc.plan_status(Parameters(NoArgs {})).await.unwrap();
+        let res = svc
+            .plan_status(Parameters(StatusQuery::default()))
+            .await
+            .unwrap();
         let sc = res.structured_content.expect("structured content");
         assert!(sc.get("ready_requests").is_none());
     }

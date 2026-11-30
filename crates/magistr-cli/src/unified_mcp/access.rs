@@ -42,6 +42,7 @@ impl Access {
                 .is_none_or(|v| matches!(v.as_str(), Some("to_do" | "idea"))),
             "plan_set_status" => matches!(args["status"].as_str(), Some("to_do" | "idea")),
             "plan_retire_task"
+            | "plan_record_refresh"
             | "plan_reprioritize"
             | "plan_link"
             | "decision_record"

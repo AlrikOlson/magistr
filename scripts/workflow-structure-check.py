@@ -112,11 +112,12 @@ def measurements(root):
     # Include every retained Cargo target, without scanning generated target/ files.
     files = list((crate / "src").rglob("*.rs"))
     files.extend((crate / "tests").rglob("*.rs"))
-    return {str(path.relative_to(root)): measure(path.read_text()) for path in sorted(files)}
+    return {path.relative_to(root).as_posix(): measure(path.read_text(encoding="utf-8"))
+            for path in sorted(files)}
 
 
 def check(root):
-    baseline = json.loads((root / BASELINE).read_text())
+    baseline = json.loads((root / BASELINE).read_text(encoding="utf-8"))
     if baseline.get("version") != 1 or baseline.get("upstream_revision") != REVISION:
         return ["unknown baseline schema or upstream revision"]
     errors = []

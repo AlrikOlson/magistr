@@ -171,6 +171,28 @@ async fn json_writes_its_own_file_and_inline_remains_an_explicit_read() {
 }
 
 #[tokio::test]
+async fn native_file_writer_observes_disabled_policy_and_preserves_existing_files() {
+    let root = tempfile::tempdir().unwrap();
+    let service = seeded_service(root.path());
+    std::fs::create_dir(root.path().join(".magistr")).unwrap();
+    let settings = root.path().join(".magistr/project.json");
+    let existing = root.path().join("PLAN.md");
+    std::fs::write(&existing, "original").unwrap();
+    for policy in [r#"{"plan_exports":false}"#, "{"] {
+        std::fs::write(&settings, policy).unwrap();
+        for format in ["markdown", "json"] {
+            let res = call_export(service.clone(), json!({"format":format})).await;
+            assert_eq!(
+                res.structured_content.unwrap()["error_kind"],
+                "export_disabled"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "original");
+        assert!(!root.path().join("PLAN.json").exists());
+    }
+}
+
+#[tokio::test]
 async fn invalid_modes_and_formats_do_not_touch_the_existing_export() {
     let root = tempfile::tempdir().unwrap();
     let service = PlanService::new(PlanEngine::new("export-test".into()), completion())

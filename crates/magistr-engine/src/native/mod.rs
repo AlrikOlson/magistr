@@ -75,7 +75,6 @@ pub mod owner_wire;
 mod owner_workspace_link;
 pub mod progress;
 pub mod project_authority;
-mod project_location;
 mod working_copy_lease;
 pub use working_copy_lease::WorkingCopyLease;
 pub mod decision_command;
@@ -108,6 +107,10 @@ pub use feed_status::FeedStatus;
 pub use local_stream::LocalStream;
 pub use magistr_frame::MagistrFrame;
 pub use magistr_workflow::decision::ConfigSource;
+pub use magistr_workflow::infra::ProjectLocation;
+pub use magistr_workflow::plan::application::{
+    ExportFormat, ensure_file_export_allowed, write_plan_file,
+};
 pub use magistr_workflow_contracts::{
     DecisionData, NativeSnapshot, Observed, PlanData, ReadError, ReadErrorKind, ReadSource,
     ReadState, Run, RunData, StoreStamp,
@@ -133,7 +136,6 @@ pub use plan_backend::PlanBackend;
 pub use plan_command::PlanCommand;
 pub use progress::progress_from_tasks;
 pub use project_authority::ProjectAuthority;
-pub use project_location::ProjectLocation;
 pub use request_command::RequestCommand;
 pub use run_command::RunCommand;
 pub use snapshot::NativePlanSnapshot;

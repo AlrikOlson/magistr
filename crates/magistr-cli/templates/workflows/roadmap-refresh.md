@@ -9,12 +9,20 @@ Apply [craft](../craft/SKILL.md) and its runtime contract. Use **magistr** nativ
 plan/reasoning tools, **magistr** workspace code grounding, and the host's web
 tools. Do one focused research pass without starting an implementation goal.
 
-1. Read `plan_status`, relevant tasks, and pertinent prior reasoning. Use
-   the user's topic or state one consequential stale area. If the plan is
-   empty, report it rather than inventing unrelated implementation work.
+1. Start with the user's topic. For a correction, call `plan_status` with
+   `query` set to a distinctive phrase from the old direction. This searches titles,
+   descriptions and acceptance criteria across active tasks. Include an exact
+   `feature` or `status` only when the scope calls for it. For a whole-plan
+   audit start with `{}` and include finished statuses separately if needed.
+   When no topic was supplied, use the overview to choose one stale area.
+   Follow each non-null `next_page` as the exact arguments to `plan_status`.
+   Collect matching IDs before editing. If the plan changed during paging,
+   repeat the original read. Use `plan_get` on relevant IDs (up to 20 per
+   call) and read pertinent prior decisions. Stop on an empty plan.
 2. Ground real entry points, dependencies, and current behavior with workspace.
-   Record the research question with `decision_record` and identify evidence
-   that could change the plan.
+   Use `decision_record` to capture the question, the user's direction and
+   any exceptions together. Link affected tasks to the decision with
+   `plan_link` and identify evidence that could change the plan.
 3. Research current primary sources for APIs, versions, alternatives, and
    limitations. Compare findings against code and acceptance criteria. Record
    findings as evidence arrives, including changed conclusions, uncertainty,

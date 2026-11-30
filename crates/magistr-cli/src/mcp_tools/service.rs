@@ -48,7 +48,6 @@ use rmcp::{ErrorData, ServerHandler};
 use serde_json::{Value, json};
 
 use super::check::{CheckSpec, check_json, resolve_checks};
-use super::plan_export::PlanExport;
 
 const INSTRUCTIONS: &str = "magistr — project workflow server. \
 `magistr_*` tools run checks (magistr_check, recorded through check_step), \
@@ -69,7 +68,6 @@ pub struct MagistrService {
     /// call from the agent. Cloning a service shares it; the lease releases
     /// with the last clone.
     pub(super) engines: NativeEngines,
-    plan_export: PlanExport,
     context: Arc<super::view_context::ContextState>,
     /// The admission this service runs under: the project identity, the
     /// service-role lease, and the live-feed socket the engines broadcast on
@@ -107,7 +105,6 @@ impl MagistrService {
         let project_root = engines.config().project_root().to_path_buf();
         let unified = ProjectAuthority::mcp_service(&engines);
         Self {
-            plan_export: PlanExport::new(&project_root),
             context: Arc::default(),
             tools: Arc::new(super::build_server(project_root.clone())),
             project_root,
@@ -602,9 +599,6 @@ impl ServerHandler for MagistrService {
         let mut tools = self.magistr_tools();
         tools.push(super::view_context::tool());
         tools.extend(self.unified.list_tools(request, context).await?.tools);
-        if let Some(tool) = tools.iter_mut().find(|tool| tool.name == "plan_export") {
-            *tool = PlanExport::tool();
-        }
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -615,9 +609,6 @@ impl ServerHandler for MagistrService {
     ) -> Result<CallToolResponse, ErrorData> {
         if request.name.starts_with("magistr_") {
             return self.call_magistr(request).await.map(Into::into);
-        }
-        if request.name == "plan_export" {
-            return self.plan_export.call(&self.unified, request, context).await;
         }
         self.unified.call_tool(request, context).await
     }

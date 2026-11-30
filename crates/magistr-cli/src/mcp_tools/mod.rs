@@ -11,7 +11,6 @@ mod owner_link;
 pub(crate) mod owner_policy;
 #[cfg(unix)]
 pub(crate) mod owner_stdio;
-mod plan_export;
 pub mod protocol_cap;
 mod service;
 mod set_phase;

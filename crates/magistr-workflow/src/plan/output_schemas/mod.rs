@@ -139,11 +139,8 @@ pub struct TaskSummary {
     // and one of them was a fifth wheel; the kind subsumes it and answers the
     // question it left open. Rationale lives in `//` for the budget reason
     // noted on `BlockerCounts` above.
-    /// Why this task cannot be worked: `disproved` | `condition` |
-    /// `person` | `external`, absent when nothing blocks it. Such a
-    /// task is never what `plan_next` answers but keeps its priority and
-    /// place — skipped is not hidden — and since `title` is truncated and a
-    /// waiting reason is usually stated in a title's tail, this token is what survives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_on: Option<String>,
 }
@@ -158,11 +155,9 @@ pub struct PlanStatusOutput {
     pub next: Option<String>,
     /// Total count of active (ideas/pending/in_progress/blocked) tasks.
     pub active_total: usize,
-    /// Active tasks beyond the cap that are not included in `tasks`.
     pub omitted_active: usize,
-    /// Active tasks only, priority-sorted, titles truncated, capped in length.
-    /// Done/retired tasks are summarized in `counts` + `recent_done`, not here,
-    /// so the snapshot stays within the MCP output limit on a large plan.
+    pub match_count: usize,
+    pub next_page: Option<serde_json::Value>,
     pub tasks: Vec<TaskSummary>,
     /// A short tail of the most-recently-finished (done/retired) tasks.
     pub recent_done: Vec<TaskSummary>,

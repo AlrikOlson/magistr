@@ -10,6 +10,8 @@ pub mod epoch_key;
 mod mutation_error;
 pub mod persistence;
 pub mod project_id;
+mod project_location;
+pub use project_location::ProjectLocation;
 pub mod repo_sync;
 mod resolve_project_id_from;
 pub mod seq_key;

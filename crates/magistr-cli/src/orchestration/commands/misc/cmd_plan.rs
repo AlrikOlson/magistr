@@ -184,13 +184,13 @@ fn cmd_plan_export(dir: &std::path::Path) -> eyre::Result<()> {
     let dir = canonical_dir(dir)?;
     magistr_core::plan::ensure_file_export_allowed(&dir)?;
     if let Some(engines) = crate::plan::open_native_reader(&dir)? {
-        let md_path = dir.join("PLAN.md");
         let markdown = engines.plan_export("markdown").map_err(eyre::Error::msg)?;
         let snapshot = engines.plan_snapshot().map_err(eyre::Error::msg)?;
-        magistr_core::plan::ensure_file_export_allowed(&dir)?;
-        std::fs::write(&md_path, markdown)
-            .map_err(|e| error::MagistrError::io(&md_path, e))
-            .suggest()?;
+        let md_path = magistr_engine::native::write_plan_file(
+            &dir,
+            magistr_engine::native::ExportFormat::Markdown,
+            &markdown,
+        )?;
         eprintln!(
             "{}",
             fmt::success(&format!(

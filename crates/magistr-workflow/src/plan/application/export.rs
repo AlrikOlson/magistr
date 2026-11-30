@@ -1,7 +1,7 @@
 //! File delivery for the native plan renderer.
+use super::{ensure_file_export_allowed, write_plan_file};
 use std::{
-    fs,
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -24,48 +24,6 @@ pub fn resolve_workspace_root(start: &Path) -> io::Result<PathBuf> {
     Ok(root)
 }
 
-fn write_projection(root: &Path, format: &str, body: &str) -> io::Result<PathBuf> {
-    let filename = match format {
-        "markdown" => "PLAN.md",
-        "json" => "PLAN.json",
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "unsupported export format",
-            ));
-        }
-    };
-    let destination = root.join(filename);
-    let permissions = match fs::symlink_metadata(&destination) {
-        Ok(metadata) if metadata.file_type().is_file() => Some(metadata.permissions()),
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "refusing symlink or non-file export target: {}",
-                    destination.display()
-                ),
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".plan-export-")
-        .tempfile_in(root)?;
-    temporary.write_all(body.as_bytes())?;
-    if let Some(permissions) = permissions {
-        temporary.as_file().set_permissions(permissions)?;
-    }
-    temporary.as_file().sync_all()?;
-    // Same-directory persist is an atomic replacement. The temporary file is
-    // cleaned up on failure, leaving the previous export untouched.
-    temporary
-        .persist(&destination)
-        .map_err(|error| error.error)?;
-    Ok(destination)
-}
-
 impl super::PlanUseCases {
     /// Render and optionally deliver an export under the native owner lock,
     /// so an older rendering cannot replace a newer exported snapshot.
@@ -74,8 +32,12 @@ impl super::PlanUseCases {
         request: super::ExportRequest,
     ) -> Result<super::ExportOutcome, super::PlanError> {
         use super::{ExportOutcome, ExportTarget, PlanError};
-        if request.target == ExportTarget::File && self.workspace_root.is_none() {
-            return Err(PlanError::WorkspaceUnavailable);
+        if request.target == ExportTarget::File {
+            ensure_file_export_allowed(
+                self.workspace_root
+                    .as_deref()
+                    .ok_or(PlanError::WorkspaceUnavailable)?,
+            )?;
         }
         let engine = self.lock()?;
         let body = engine.export(request.format.as_str());
@@ -89,8 +51,7 @@ impl super::PlanUseCases {
             .workspace_root
             .as_ref()
             .expect("file export workspace checked before rendering");
-        let path = write_projection(root, request.format.as_str(), &body)
-            .map_err(|error| PlanError::ExportFailed(error.to_string()))?;
+        let path = write_plan_file(root, request.format, &body)?;
         Ok(ExportOutcome::File {
             format: request.format,
             path,
