@@ -42,13 +42,19 @@ desktop *args:
 desktop-package:
     node scripts/desktop.mjs package
 
-# rm + cp, never cp in place: overwriting a running binary SIGKILLs live magistr processes
-# Build the release binary and install it globally on PATH
+install_cli := "cargo install --locked --force --path crates/magistr-cli --bin magistr"
+
+# Install the release CLI into Cargo's configured bin directory
+[unix]
 install:
-    cargo build --release -p magistr-cli
-    rm -f "${CARGO_HOME:-$HOME/.cargo}/bin/magistr"
-    cp target/release/magistr "${CARGO_HOME:-$HOME/.cargo}/bin/magistr"
-    @echo "installed $(magistr --version) at ${CARGO_HOME:-$HOME/.cargo}/bin/magistr"
+    {{install_cli}}
+
+# Install the release CLI into Cargo's configured bin directory
+[windows]
+[extension('.cmd')]
+[script('cmd.exe', '/D', '/C')]
+install:
+    @powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/install-cli-windows.ps1 {{install_cli}}
 
 # Website
 
