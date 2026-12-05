@@ -21,6 +21,10 @@ pub(crate) const WORKFLOW_TEMPLATES: &str = "crates/magistr-cli/templates/workfl
 /// Where Magistr's own source checkout keeps the vendored routing skill.
 const ROUTING_TEMPLATE: &str = "crates/magistr-cli/templates/skills/workspace-routing/SKILL.md";
 
+/// Where Magistr's own source checkout keeps the vendored Rust structural patterns reference.
+const ROUTING_RUST_PATTERNS_TEMPLATE: &str =
+    "crates/magistr-cli/templates/skills/workspace-routing/references/rust-patterns.md";
+
 /// One canonical input as it was read while planning.
 #[derive(Debug, Clone)]
 enum Canonical {
@@ -41,7 +45,7 @@ impl CanonicalSource {
     pub(crate) fn capture(dir: &Path) -> Self {
         let mut inputs = BTreeMap::new();
         if is_dir(&dir.join(WORKFLOW_TEMPLATES)) {
-            for host in [Host::Codex, Host::Claude] {
+            for host in [Host::Codex, Host::Claude, Host::Antigravity] {
                 Self::capture_workflows(dir, host, &mut inputs);
             }
         }
@@ -77,6 +81,11 @@ impl CanonicalSource {
         inputs.insert(
             WorkflowSkills::routing_path(host),
             routing.unwrap_or_else(|| missing(ROUTING_TEMPLATE)),
+        );
+        let rust_patterns = read(dir, ROUTING_RUST_PATTERNS_TEMPLATE, |template| template);
+        inputs.insert(
+            WorkflowSkills::routing_rust_patterns_path(host),
+            rust_patterns.unwrap_or_else(|| missing(ROUTING_RUST_PATTERNS_TEMPLATE)),
         );
     }
 

@@ -88,6 +88,30 @@ fn codex_can_be_selected_without_claude() {
 }
 
 #[test]
+fn antigravity_is_selectable_in_interview_without_changing_defaults() {
+    let antigravity_index = ALL_AGENTS
+        .iter()
+        .position(|agent| agent.id == "antigravity")
+        .expect("antigravity in ALL_AGENTS");
+    assert!(!ALL_AGENTS[antigravity_index].default);
+    assert_eq!(default_agents(), vec!["codex", "claude"]);
+
+    let pick = antigravity_index + 1;
+    let combined_script = format!("\n\n\n{pick}\n\n\n\n");
+    let mut combined_reader = Cursor::new(combined_script.into_bytes());
+    let combined = run_interview(&mut combined_reader, &sample_stack(), &sample_preset()).unwrap();
+    assert_eq!(
+        combined.selected_agents,
+        vec!["codex", "claude", "antigravity"]
+    );
+
+    let solo_script = format!("\n\n\n1,2,{pick}\n\n\n\n");
+    let mut solo_reader = Cursor::new(solo_script.into_bytes());
+    let solo = run_interview(&mut solo_reader, &sample_stack(), &sample_preset()).unwrap();
+    assert_eq!(solo.selected_agents, vec!["antigravity"]);
+}
+
+#[test]
 fn to_selections_carries_user_choices() {
     let result = InterviewResult {
         project_type: "api".into(),

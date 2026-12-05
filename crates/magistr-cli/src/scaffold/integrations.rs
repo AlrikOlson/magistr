@@ -13,7 +13,7 @@ pub(crate) fn removal_plan(dir: &Path) -> Result<ChangePlan> {
     let removal = OwnedRemoval::new(dir, &manifest);
     let vars = HashMap::from([(
         "selected_agents".into(),
-        "claude,portable,cursor,copilot,cline,windsurf,aider".into(),
+        "claude,portable,cursor,copilot,cline,windsurf,aider,antigravity".into(),
     )]);
     for file in super::scaffold_files(&vars) {
         if !file.path.starts_with(".magistr/")

@@ -143,6 +143,12 @@ const ALL_AGENTS: &[AgentDef] = &[
         description: ".aider.conf.yml configuration",
         default: false,
     },
+    AgentDef {
+        id: "antigravity",
+        label: "Antigravity",
+        description: ".agents/plugins/magistr/ plugin (skills, rules and MCP connection)",
+        default: false,
+    },
 ];
 
 /// The agent IDs selected by default.

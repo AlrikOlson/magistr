@@ -34,7 +34,10 @@ pub fn remove_scaffold(dir: &Path) -> Result<()> {
     for path in manifest.files.keys() {
         // Include recorded files retired by a newer binary, but never let an
         // arbitrary manifest entry claim a root project document or source file.
-        if Path::new(path).starts_with(".claude") || codex_paths.contains(path) {
+        if Path::new(path).starts_with(".claude")
+            || Path::new(path).starts_with(".agents/plugins/magistr")
+            || codex_paths.contains(path)
+        {
             removal.remove(path)?;
         }
     }

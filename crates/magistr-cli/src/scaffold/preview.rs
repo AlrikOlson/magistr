@@ -59,17 +59,24 @@ impl SetupPlan {
         }
         // Existing project settings remain the authority for generated instructions.
         // Re-detection must not advertise preset commands while preserving different configured checks.
-        if let Some(document) = super::CodexSetup::read(dir, PROJECT_JSON)? {
-            let config: serde_json::Value = serde_json::from_str(&document)?;
-            for (key, field) in [
-                ("check_cmd", "check"),
-                ("test_cmd", "test"),
-                ("lint_cmd", "lint"),
-            ] {
-                if let Some(command) = config["checks"][field].as_str() {
-                    vars.insert(key.into(), command.into());
-                }
-            }
+        let mut max_timeout = magistr_engine::native::CheckOptions::DEFAULT_TIMEOUT_SECS;
+        if let Some(config) =
+            crate::config::read_project_settings(&crate::paths::project_json(dir)?)?
+        {
+            vars.insert("check_cmd".into(), config.checks.check);
+            vars.insert("test_cmd".into(), config.checks.test);
+            vars.insert("lint_cmd".into(), config.checks.lint);
+            max_timeout = config
+                .verification
+                .checks
+                .values()
+                .filter_map(|policy| policy.timeout_secs)
+                .chain(config.verification.timeout_secs)
+                .fold(max_timeout, u64::max);
+            vars.insert("mcp_timeout_secs".into(), max_timeout.to_string());
+        } else {
+            vars.entry("mcp_timeout_secs".into())
+                .or_insert_with(|| max_timeout.to_string());
         }
         if vars.get("selected_agents").is_none_or(String::is_empty) {
             let present = super::agents_present(dir);
@@ -132,7 +139,7 @@ impl SetupPlan {
         }
         if vars["selected_agents"]
             .split(',')
-            .any(|agent| agent != "codex")
+            .any(|agent| !matches!(agent, "codex" | "antigravity"))
         {
             plan.files.push(super::mcp_json_change(dir, &vars)?);
         }

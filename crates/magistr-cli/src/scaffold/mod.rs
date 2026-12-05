@@ -23,6 +23,7 @@ pub mod workspace_toml;
 
 mod admin_operation;
 mod admin_service;
+mod antigravity_emitter;
 mod apply_failure;
 mod apply_outcome;
 mod apply_receipt;
@@ -105,6 +106,9 @@ pub(crate) const STATIC_WORKFLOW: &str = include_str!("../../templates/rules/wor
 /// Vendored verbatim from `workspace::ROUTING_SKILL_SOURCE`; re-copy when bumping it.
 const STATIC_SKILL_MAGISTR_WORKSPACE_ROUTING: &str =
     include_str!("../../templates/skills/workspace-routing/SKILL.md");
+/// Rust structural search and rewrite patterns split out of the routing skill.
+const STATIC_SKILL_MAGISTR_WORKSPACE_ROUTING_RUST_PATTERNS: &str =
+    include_str!("../../templates/skills/workspace-routing/references/rust-patterns.md");
 /// The Stop / PreToolUse hook behind `magistr guard` (see templates/settings.json.tmpl).
 const STATIC_HOOK_GUARD: &str = include_str!("../../templates/hooks/magistr-guard.sh");
 // ── Gitignore templates ────────────────────────────────────────────

@@ -6,13 +6,14 @@ macro_rules! workflow {
             $name,
             concat!(".agents/skills/", $name, "/SKILL.md"),
             concat!(".claude/skills/", $name, "/SKILL.md"),
+            concat!(".agents/plugins/magistr/skills/", $name, "/SKILL.md"),
             include_str!(concat!("../../templates/workflows/", $name, ".md")),
         )
     };
 }
 
-/// `(name, Codex path, Claude path, embedded template)` per workflow.
-const WORKFLOWS: &[(&str, &str, &str, &str)] = &[
+/// `(name, Codex path, Claude path, Antigravity path, embedded template)` per workflow.
+const WORKFLOWS: &[(&str, &str, &str, &str, &str)] = &[
     workflow!("craft"),
     workflow!("init"),
     workflow!("next"),
@@ -29,6 +30,7 @@ const RUNTIME: &str = include_str!("../../templates/workflows/runtime.md");
 pub(super) enum Host {
     Codex,
     Claude,
+    Antigravity,
 }
 
 impl Host {
@@ -36,7 +38,7 @@ impl Host {
     pub(super) fn invocation(self) -> &'static str {
         match self {
             Self::Codex => "$",
-            Self::Claude => "/",
+            Self::Claude | Self::Antigravity => "/",
         }
     }
 
@@ -45,13 +47,20 @@ impl Host {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
         }
     }
 
-    fn path(self, codex: &'static str, claude: &'static str) -> &'static str {
+    fn path(
+        self,
+        codex: &'static str,
+        claude: &'static str,
+        antigravity: &'static str,
+    ) -> &'static str {
         match self {
             Self::Codex => codex,
             Self::Claude => claude,
+            Self::Antigravity => antigravity,
         }
     }
 
@@ -59,6 +68,7 @@ impl Host {
         match self {
             Self::Codex => include_str!("../../templates/workflows/hosts/codex.md"),
             Self::Claude => include_str!("../../templates/workflows/hosts/claude.md"),
+            Self::Antigravity => include_str!("../../templates/workflows/hosts/antigravity.md"),
         }
     }
 }
@@ -79,11 +89,17 @@ impl WorkflowSkills {
         Self::files(Host::Claude)
     }
 
+    pub(super) fn antigravity_files() -> Vec<ScaffoldFile> {
+        Self::files(Host::Antigravity)
+    }
+
     /// `(workflow name, scaffold path)` for every workflow skill of `host`.
     pub(super) fn workflow_paths(host: Host) -> Vec<(&'static str, &'static str)> {
         WORKFLOWS
             .iter()
-            .map(|(name, codex, claude, _)| (*name, host.path(codex, claude)))
+            .map(|(name, codex, claude, antigravity, _)| {
+                (*name, host.path(codex, claude, antigravity))
+            })
             .collect()
     }
 
@@ -92,6 +108,16 @@ impl WorkflowSkills {
         host.path(
             ".agents/skills/workspace-routing/SKILL.md",
             ".claude/skills/workspace-routing/SKILL.md",
+            ".agents/plugins/magistr/skills/workspace-routing/SKILL.md",
+        )
+    }
+
+    /// The scaffold path of `host`'s vendored Rust structural patterns reference.
+    pub(super) fn routing_rust_patterns_path(host: Host) -> &'static str {
+        host.path(
+            ".agents/skills/workspace-routing/references/rust-patterns.md",
+            ".claude/skills/workspace-routing/references/rust-patterns.md",
+            ".agents/plugins/magistr/skills/workspace-routing/references/rust-patterns.md",
         )
     }
 
@@ -100,6 +126,7 @@ impl WorkflowSkills {
         host.path(
             ".agents/skills/craft/references/runtime.md",
             ".claude/skills/craft/references/runtime.md",
+            ".agents/plugins/magistr/skills/craft/references/runtime.md",
         )
     }
 
@@ -135,10 +162,10 @@ impl WorkflowSkills {
     fn files(host: Host) -> Vec<ScaffoldFile> {
         let mut files: Vec<_> = WORKFLOWS
             .iter()
-            .map(|(_, codex, claude, content)| {
+            .map(|(_, codex, claude, antigravity, content)| {
                 Self::file(
                     host,
-                    host.path(codex, claude),
+                    host.path(codex, claude, antigravity),
                     Self::render_workflow(host, content),
                 )
             })
@@ -147,6 +174,11 @@ impl WorkflowSkills {
             host,
             Self::routing_path(host),
             Self::render_routing(super::STATIC_SKILL_MAGISTR_WORKSPACE_ROUTING),
+        ));
+        files.push(Self::file(
+            host,
+            Self::routing_rust_patterns_path(host),
+            super::STATIC_SKILL_MAGISTR_WORKSPACE_ROUTING_RUST_PATTERNS.to_owned(),
         ));
         files.push(Self::file(
             host,
@@ -161,7 +193,7 @@ impl WorkflowSkills {
             path,
             content,
             policy: match host {
-                Host::Codex => UpdatePolicy::PreserveCustomized,
+                Host::Codex | Host::Antigravity => UpdatePolicy::PreserveCustomized,
                 Host::Claude => UpdatePolicy::Overwrite,
             },
         }

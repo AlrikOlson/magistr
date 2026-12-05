@@ -22,9 +22,17 @@ fn source_checkout() -> TempDir {
     .expect("runtime");
     std::fs::write(workflows.join("hosts/claude.md"), "claude adapter\n").expect("adapter");
     std::fs::write(workflows.join("hosts/codex.md"), "codex adapter\n").expect("adapter");
+    std::fs::write(
+        workflows.join("hosts/antigravity.md"),
+        "antigravity adapter\n",
+    )
+    .expect("adapter");
     let routing = tmp.path().join(ROUTING_TEMPLATE);
     std::fs::create_dir_all(routing.parent().expect("parent")).expect("mkdir");
     std::fs::write(&routing, "# routing skill\n").expect("routing");
+    let rust_patterns = tmp.path().join(ROUTING_RUST_PATTERNS_TEMPLATE);
+    std::fs::create_dir_all(rust_patterns.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&rust_patterns, "# rust patterns\n").expect("rust patterns");
     tmp
 }
 
@@ -44,7 +52,7 @@ fn an_ordinary_project_renders_the_embedded_templates() {
 fn a_source_checkout_renders_the_live_templates_and_follows_later_edits() {
     let tmp = source_checkout();
     let canonical = CanonicalSource::capture(tmp.path());
-    for host in [Host::Claude, Host::Codex] {
+    for host in [Host::Claude, Host::Codex, Host::Antigravity] {
         for (name, path) in WorkflowSkills::workflow_paths(host) {
             assert!(canonical.is_canonical(path), "{path}");
             let expected = WorkflowSkills::render_workflow(
@@ -68,6 +76,15 @@ fn a_source_checkout_renders_the_live_templates_and_follows_later_edits() {
             .resolve(WorkflowSkills::routing_path(host), "embedded".to_owned())
             .expect("routing");
         assert!(routing.starts_with("# routing skill\n<!-- maintained with"));
+        let rust_patterns_path = WorkflowSkills::routing_rust_patterns_path(host);
+        assert!(
+            canonical.is_canonical(rust_patterns_path),
+            "{rust_patterns_path}"
+        );
+        assert_eq!(
+            canonical.resolve(rust_patterns_path, "embedded".to_owned()),
+            Ok("# rust patterns\n".to_owned())
+        );
     }
 
     // A later edit is followed by the next capture, without a rebuild.
@@ -76,11 +93,25 @@ fn a_source_checkout_renders_the_live_templates_and_follows_later_edits() {
         "# next, second edition\n",
     )
     .expect("edit");
+    std::fs::write(
+        tmp.path().join(ROUTING_RUST_PATTERNS_TEMPLATE),
+        "# rust patterns, second edition\n",
+    )
+    .expect("edit rust patterns");
     let again = CanonicalSource::capture(tmp.path());
     assert_eq!(
         again.resolve(".claude/skills/next/SKILL.md", "embedded".to_owned()),
         Ok("# next, second edition\n".to_owned())
     );
+    for host in [Host::Claude, Host::Codex, Host::Antigravity] {
+        assert_eq!(
+            again.resolve(
+                WorkflowSkills::routing_rust_patterns_path(host),
+                "embedded".to_owned()
+            ),
+            Ok("# rust patterns, second edition\n".to_owned())
+        );
+    }
 }
 
 #[test]
@@ -94,6 +125,7 @@ fn a_missing_template_in_a_source_checkout_refuses_its_paths_and_never_falls_bac
     for path in [
         ".claude/skills/next/SKILL.md",
         ".agents/skills/next/SKILL.md",
+        ".agents/plugins/magistr/skills/next/SKILL.md",
     ] {
         let refusal = canonical
             .resolve(path, "embedded".to_owned())
@@ -113,15 +145,14 @@ fn a_missing_template_in_a_source_checkout_refuses_its_paths_and_never_falls_bac
         matches!(&refusal, Refusal::CanonicalUnavailable { source, .. } if source.ends_with("hosts/claude.md")),
         "{refusal}"
     );
-    // Inputs that are present still render; the Codex runtime has its adapter.
-    assert!(
-        canonical
-            .resolve(
-                WorkflowSkills::runtime_path(Host::Codex),
-                "embedded".to_owned()
-            )
-            .is_ok()
-    );
+    // Inputs that are present still render; Codex and Antigravity runtimes have their adapters.
+    for host in [Host::Codex, Host::Antigravity] {
+        assert!(
+            canonical
+                .resolve(WorkflowSkills::runtime_path(host), "embedded".to_owned())
+                .is_ok()
+        );
+    }
     assert!(
         canonical
             .resolve(".claude/skills/validate/SKILL.md", "embedded".to_owned())
@@ -136,10 +167,35 @@ fn an_unreadable_owned_routing_template_refuses_its_generated_paths() {
     std::fs::remove_file(&skill).unwrap();
     std::fs::create_dir(&skill).unwrap();
     let canonical = CanonicalSource::capture(tmp.path());
-    for host in [Host::Codex, Host::Claude] {
+    for host in [Host::Codex, Host::Claude, Host::Antigravity] {
         assert!(matches!(
             canonical.resolve(WorkflowSkills::routing_path(host), "embedded".into()),
             Err(Refusal::CanonicalUnavailable { .. })
         ));
+    }
+}
+
+#[test]
+fn a_missing_or_unreadable_rust_patterns_template_refuses_its_generated_paths() {
+    for directory in [false, true] {
+        let tmp = source_checkout();
+        let rust_patterns = tmp.path().join(ROUTING_RUST_PATTERNS_TEMPLATE);
+        std::fs::remove_file(&rust_patterns).unwrap();
+        if directory {
+            std::fs::create_dir(&rust_patterns).unwrap();
+        }
+        let canonical = CanonicalSource::capture(tmp.path());
+        for host in [Host::Codex, Host::Claude, Host::Antigravity] {
+            let refusal = canonical
+                .resolve(
+                    WorkflowSkills::routing_rust_patterns_path(host),
+                    "embedded".into(),
+                )
+                .expect_err("missing or unreadable template must refuse");
+            assert!(
+                matches!(&refusal, Refusal::CanonicalUnavailable { source, .. } if source == ROUTING_RUST_PATTERNS_TEMPLATE),
+                "{refusal}"
+            );
+        }
     }
 }

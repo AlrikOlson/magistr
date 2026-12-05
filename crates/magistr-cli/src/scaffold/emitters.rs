@@ -45,6 +45,7 @@ pub(crate) fn all_emitters() -> Vec<Box<dyn AgentEmitter>> {
         Box::new(WindsurfEmitter),
         Box::new(AiderEmitter),
         Box::new(super::codex_emitter::CodexEmitter),
+        Box::new(super::antigravity_emitter::AntigravityEmitter),
     ]
 }
 

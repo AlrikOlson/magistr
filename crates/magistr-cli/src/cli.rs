@@ -44,7 +44,7 @@ pub enum Command {
         dir: PathBuf,
 
         /// Select one or more agents; repeat or separate with commas.
-        #[arg(long = "agent", value_delimiter = ',', value_parser = ["codex", "claude", "portable", "cursor", "copilot", "cline", "windsurf", "aider"], conflicts_with_all = ["ci", "check"])]
+        #[arg(long = "agent", value_delimiter = ',', value_parser = ["codex", "claude", "portable", "cursor", "copilot", "cline", "windsurf", "aider", "antigravity"], conflicts_with_all = ["ci", "check"])]
         agents: Vec<String>,
 
         /// Accept every interview default without prompting (CI-safe, no tty needed)

@@ -199,6 +199,21 @@ fn cli_scaffold_targets_are_repeatable_and_validated() {
 }
 
 #[test]
+fn cli_accepts_antigravity_scaffold_selection() {
+    let single = parse_cli(["magistr", "init", "--agent", "antigravity"]).unwrap();
+    match single.command.unwrap() {
+        cli::Command::Init { agents, .. } => assert_eq!(agents, ["antigravity"]),
+        other => panic!("expected Init, got {other:?}"),
+    }
+
+    let combined = parse_cli(["magistr", "init", "--agent", "claude,antigravity"]).unwrap();
+    match combined.command.unwrap() {
+        cli::Command::Init { agents, .. } => assert_eq!(agents, ["claude", "antigravity"]),
+        other => panic!("expected Init, got {other:?}"),
+    }
+}
+
+#[test]
 fn cli_codex_launch_forwards_literal_arguments() {
     let parsed = parse_cli([
         "magistr",

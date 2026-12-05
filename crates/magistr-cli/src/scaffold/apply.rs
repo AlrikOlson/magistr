@@ -54,17 +54,15 @@ pub fn apply_approved(dir: &Path, files: &[&PlannedChange]) -> Result<ApplyRecei
 
     // Only regular scaffold files have whole-file ownership. Merged shared
     // files such as .mcp.json and .gitignore keep their own merge policies.
+    let empty_vars = std::collections::HashMap::new();
     let mut owned: std::collections::HashSet<_> =
-        super::scaffold_files(&std::collections::HashMap::new())
+        super::scaffold_files(&super::vars([("selected_agents", "claude,portable")]))
             .into_iter()
             .map(|f| f.path)
             .collect();
-    owned.extend(
-        super::workflow_skills::WorkflowSkills::codex_files()
-            .into_iter()
-            .map(|f| f.path),
-    );
-    owned.insert(".codex/run");
+    for emitter in super::emitters::all_emitters() {
+        owned.extend(emitter.files(&empty_vars).into_iter().map(|f| f.path));
+    }
     let mut service = AdminService::open(dir, AdminOperation::Setup, owned);
 
     // Validate the entire selected batch before creating even a directory.
