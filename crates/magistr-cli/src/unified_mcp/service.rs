@@ -3,6 +3,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use color_eyre::eyre;
+use magistr_workflow::mcp::AppViews;
 use rmcp::{
     ErrorData, Peer, ServerHandler, ServiceExt,
     model::{
@@ -211,11 +212,14 @@ impl ServerHandler for Service {
         _: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        let supports_apps = AppViews::request_supports_mcp_apps(&context);
         let _ = self.forward.outer.set(context.peer);
         self.refresh_catalog().await?;
-        Ok(ListToolsResult::with_all_items(
-            self.catalog.read().await.direct_tools(),
-        ))
+        let mut tools = self.catalog.read().await.direct_tools();
+        if supports_apps {
+            AppViews::decorate_tools(&mut tools);
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
     async fn call_tool(
         &self,
@@ -246,12 +250,17 @@ impl ServerHandler for Service {
     async fn list_resources(
         &self,
         request: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        self.workflow
+        let mut result = self
+            .workflow
             .list_resources(request)
             .await
-            .map_err(client::error)
+            .map_err(client::error)?;
+        if AppViews::request_supports_mcp_apps(&context) {
+            result.resources.extend(AppViews::list_ui_resources());
+        }
+        Ok(result)
     }
     async fn list_resource_templates(
         &self,
@@ -266,8 +275,19 @@ impl ServerHandler for Service {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
+        if AppViews::is_ui_uri(&request.uri) {
+            if AppViews::request_supports_mcp_apps(&context)
+                && let Some(result) = AppViews::read_ui_resource(&request.uri)
+            {
+                return Ok(result.into());
+            }
+            return Err(ErrorData::resource_not_found(
+                format!("unknown resource '{}'", request.uri),
+                None,
+            ));
+        }
         self.workflow
             .read_resource(request)
             .await

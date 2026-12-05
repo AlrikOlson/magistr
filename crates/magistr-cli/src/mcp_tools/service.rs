@@ -596,9 +596,13 @@ impl ServerHandler for MagistrService {
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        let decorate = magistr_workflow::mcp::AppViews::request_supports_mcp_apps(&context);
         let mut tools = self.magistr_tools();
         tools.push(super::view_context::tool());
         tools.extend(self.unified.list_tools(request, context).await?.tools);
+        if decorate {
+            magistr_workflow::mcp::AppViews::decorate_tools(&mut tools);
+        }
         Ok(ListToolsResult::with_all_items(tools))
     }
 

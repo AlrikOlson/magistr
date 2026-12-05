@@ -1,0 +1,697 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Magistr</title>
+<style>
+:root{
+  color-scheme:light;
+  --color-background-primary:#fcfaf5;--color-background-secondary:#f1eee6;--color-background-tertiary:#e7e3d9;
+  --color-text-primary:#29272e;--color-text-secondary:#534d5d;--color-text-tertiary:#655f70;
+  --color-text-success:#1d5c40;--color-text-danger:#9e2241;--color-text-warning:#744f08;
+  --color-border-primary:#c9c2b6;--color-border-secondary:#ded8cc;--color-ring-primary:#58409b;
+  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+[data-theme="dark"]{
+  color-scheme:dark;
+  --color-background-primary:#131419;--color-background-secondary:#1c1e26;--color-background-tertiary:#292c38;
+  --color-text-primary:#f5f3ee;--color-text-secondary:#c1c3cf;--color-text-tertiary:#9ea1b2;
+  --color-text-success:#9fe0bc;--color-text-danger:#ffb4c2;--color-text-warning:#f0ce8b;
+  --color-border-primary:#45495c;--color-border-secondary:#2e3240;--color-ring-primary:#c4b7ff;
+}
+@media(prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --color-background-primary:#131419;--color-background-secondary:#1c1e26;--color-background-tertiary:#292c38;
+    --color-text-primary:#f5f3ee;--color-text-secondary:#c1c3cf;--color-text-tertiary:#9ea1b2;
+    --color-text-success:#9fe0bc;--color-text-danger:#ffb4c2;--color-text-warning:#f0ce8b;
+    --color-border-primary:#45495c;--color-border-secondary:#2e3240;--color-ring-primary:#c4b7ff;
+  }
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-primary);color:var(--color-text-primary);font-family:var(--font-sans);font-size:13.5px;line-height:1.45;overflow-x:hidden;-webkit-font-smoothing:antialiased}
+:focus-visible{outline:2px solid var(--color-ring-primary);outline-offset:2px}
+.app-shell{max-width:960px;margin:0 auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+.topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:4px 2px 10px;border-bottom:1px solid var(--color-border-secondary)}
+.brand{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.project-title{margin:0;font-size:15px;font-weight:700;letter-spacing:-.01em;color:var(--color-text-primary);overflow-wrap:anywhere}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.status-meta{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--color-text-tertiary)}
+.loading-dot{width:7px;height:7px;border-radius:50%;background:var(--color-ring-primary);display:inline-block;animation:pulse 1.1s ease-in-out infinite}
+.loading-dot[hidden]{display:none}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.btn{appearance:none;border:1px solid var(--color-border-primary);background:var(--color-background-secondary);color:var(--color-text-primary);font-family:inherit;font-size:12px;font-weight:600;line-height:1.2;padding:6px 11px;min-height:30px;border-radius:7px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.btn:hover{background:var(--color-background-tertiary)}
+.btn:active{opacity:.88}
+.btn-subtle{min-height:24px;padding:3px 8px;font-size:11.5px}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:1.35;border:1px solid var(--color-border-secondary);background:var(--color-background-tertiary);color:var(--color-text-secondary);white-space:nowrap}
+.pill-phase{border-color:var(--color-border-primary);color:var(--color-text-primary)}
+.pill-phase::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--color-ring-primary)}
+.pill-pass{color:var(--color-text-success);border-color:color-mix(in srgb,var(--color-text-success) 38%,transparent);background:color-mix(in srgb,var(--color-text-success) 13%,var(--color-background-secondary))}
+.pill-fail{color:var(--color-text-danger);border-color:color-mix(in srgb,var(--color-text-danger) 42%,transparent);background:color-mix(in srgb,var(--color-text-danger) 14%,var(--color-background-secondary))}
+.pill-warn{color:var(--color-text-warning);border-color:color-mix(in srgb,var(--color-text-warning) 40%,transparent);background:color-mix(in srgb,var(--color-text-warning) 14%,var(--color-background-secondary))}
+.pill-reused{color:var(--color-ring-primary);border-color:color-mix(in srgb,var(--color-ring-primary) 42%,transparent);background:color-mix(in srgb,var(--color-ring-primary) 12%,var(--color-background-secondary))}
+.notice{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--color-text-warning) 55%,var(--color-border-primary));background:color-mix(in srgb,var(--color-text-warning) 11%,var(--color-background-secondary));color:var(--color-text-primary);font-size:12.5px}
+.notice[hidden]{display:none}
+.notice-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.card{background:var(--color-background-secondary);border:1px solid var(--color-border-secondary);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;min-width:0}
+.section-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-tertiary)}
+.step-title{margin:0;font-size:15px;font-weight:700;line-height:1.35;color:var(--color-text-primary);overflow-wrap:anywhere}
+.step-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;font-size:12px;color:var(--color-text-secondary)}
+.goal-summary{margin:0;padding-top:8px;border-top:1px solid var(--color-border-secondary);font-size:12.5px;color:var(--color-text-secondary);overflow-wrap:anywhere}
+.checks-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}
+.check-list{display:flex;flex-direction:column;gap:6px;min-width:0}
+.check-row{appearance:none;width:100%;min-width:0;text-align:left;font-family:inherit;color:var(--color-text-primary);background:var(--color-background-primary);border:1px solid var(--color-border-secondary);border-radius:8px;padding:9px 10px;cursor:pointer;display:flex;flex-direction:column;gap:5px}
+.check-row:hover{background:var(--color-background-tertiary)}
+.check-row[aria-selected="true"]{border-color:var(--color-ring-primary);box-shadow:inset 3px 0 0 var(--color-ring-primary);background:color-mix(in srgb,var(--color-ring-primary) 9%,var(--color-background-primary))}
+.check-row-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.check-name{font-size:13px;font-weight:600;color:var(--color-text-primary);overflow-wrap:anywhere}
+.check-badges{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px}
+.check-cmd{display:block;max-width:100%;font-family:var(--font-mono);font-size:11.5px;color:var(--color-text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.check-row-meta{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11.5px;color:var(--color-text-tertiary)}
+.check-detail{min-width:0;background:var(--color-background-primary);border:1px solid var(--color-border-secondary);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.detail-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+.detail-title{margin:0;font-size:13.5px;font-weight:700;overflow-wrap:anywhere}
+.detail-facts{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--color-text-secondary)}
+.detail-cmd{display:block;padding:6px 8px;border-radius:6px;background:var(--color-background-secondary);border:1px solid var(--color-border-secondary);font-family:var(--font-mono);font-size:11.5px;color:var(--color-text-primary);white-space:pre-wrap;overflow-wrap:anywhere}
+.detail-output{margin:0;padding:8px;border-radius:6px;background:var(--color-background-secondary);border:1px solid var(--color-border-secondary);font-family:var(--font-mono);font-size:11.5px;line-height:1.4;color:var(--color-text-secondary);white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow-y:auto}
+.plan-counts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.stat-tile{background:var(--color-background-primary);border:1px solid var(--color-border-secondary);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.stat-value{font-size:18px;font-weight:700;line-height:1.2;color:var(--color-text-primary);font-variant-numeric:tabular-nums}
+.stat-label{font-size:11.5px;color:var(--color-text-tertiary)}
+.next-ready{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;padding:8px 10px;border-radius:8px;background:var(--color-background-primary);border:1px solid var(--color-border-secondary);min-width:0}
+.next-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--color-ring-primary);white-space:nowrap}
+.next-title{font-size:12.5px;font-weight:600;color:var(--color-text-primary);overflow-wrap:anywhere;min-width:0;flex:1 1 180px}
+.empty-note{margin:0;font-size:12.5px;color:var(--color-text-tertiary)}
+@media(min-width:720px){
+  .app-shell{padding:18px 22px;gap:12px}
+  .card{padding:14px 16px}
+  .checks-layout{grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
+  .plan-counts{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand"><h1 id="project-name" class="project-title">Magistr</h1><span id="phase-pill" class="pill pill-phase">Waiting</span></div>
+    <div class="actions">
+      <span class="status-meta" aria-live="polite"><span id="loading-dot" class="loading-dot" hidden aria-hidden="true"></span><span id="status-text">Connecting</span></span>
+      <button id="refresh-btn" class="btn" type="button" aria-label="Refresh status" title="Refresh status (R)">Refresh</button>
+    </div>
+  </header>
+  <div id="notice-banner" class="notice" role="status" aria-live="polite" hidden>
+    <span id="notice-message" class="notice-text"></span>
+    <button id="notice-dismiss" class="btn btn-subtle" type="button" aria-label="Dismiss notice">Dismiss</button>
+  </div>
+  <section class="card" aria-labelledby="active-step-heading">
+    <div class="card-head">
+      <span id="active-step-heading" class="section-label">Active step</span>
+      <div class="check-badges"><span id="step-type-pill" class="pill" hidden></span><span id="step-status-pill" class="pill">Idle</span></div>
+    </div>
+    <h2 id="step-title" class="step-title">No active step</h2>
+    <div id="step-meta" class="step-meta"><span id="step-progress">Progress: 0</span><span id="run-steps-summary">Steps: 0 of 0 done</span></div>
+    <p id="goal-summary" class="goal-summary">Refresh or open a work goal to view the active step and verification status.</p>
+  </section>
+  <section class="card" aria-labelledby="checks-heading">
+    <div class="card-head"><span id="checks-heading" class="section-label">Checks</span><span id="checks-summary" class="pill">0 checks</span></div>
+    <div class="checks-layout">
+      <div id="checks-list" class="check-list" role="listbox" aria-label="Step checks"></div>
+      <div id="check-detail" class="check-detail" aria-live="polite"><p class="empty-note">Select a check to inspect its command and output.</p></div>
+    </div>
+  </section>
+  <section class="card" aria-labelledby="plan-heading">
+    <div class="card-head"><span id="plan-heading" class="section-label">Plan snapshot</span><span id="plan-total" class="pill">0 tasks</span></div>
+    <div class="plan-counts">
+      <div class="stat-tile"><span id="count-ready" class="stat-value">0</span><span class="stat-label">Ready</span></div>
+      <div class="stat-tile"><span id="count-in-progress" class="stat-value">0</span><span class="stat-label">In progress</span></div>
+      <div class="stat-tile"><span id="count-waiting" class="stat-value">0</span><span class="stat-label">Waiting</span></div>
+      <div class="stat-tile"><span id="count-done" class="stat-value">0</span><span class="stat-label">Done</span></div>
+    </div>
+    <div class="next-ready"><span class="next-label">Next Ready</span><span id="next-ready-title" class="next-title">No ready task</span></div>
+  </section>
+</div>
+<script>
+(function () {
+  "use strict";
+  const MAX_IN_FLIGHT = 4, INIT_ID = 1;
+  const EXECUTE_SOURCE = "return { run: magistr.call('run_status', {}), plan: magistr.call('plan_status', {}) };";
+  const state = {
+    initialized: false, autoHydrated: false, surface: "auto", inFlight: 0, hostBusy: false, nextId: 2,
+    queue: [], pending: new Map(), appliedHostVars: new Set(),
+    context: null, run: null, plan: null, checkResults: Object.create(null),
+    selectedCheckKey: null, lastUpdated: null, notice: null
+  };
+  const $ = function (id) { return document.getElementById(id); };
+  const el = {
+    projectName: $("project-name"), phasePill: $("phase-pill"), loadingDot: $("loading-dot"),
+    statusText: $("status-text"), refreshBtn: $("refresh-btn"), noticeBanner: $("notice-banner"),
+    noticeMessage: $("notice-message"), noticeDismiss: $("notice-dismiss"), stepTypePill: $("step-type-pill"),
+    stepStatusPill: $("step-status-pill"), stepTitle: $("step-title"), stepProgress: $("step-progress"),
+    runStepsSummary: $("run-steps-summary"), goalSummary: $("goal-summary"), checksSummary: $("checks-summary"),
+    checksList: $("checks-list"), checkDetail: $("check-detail"), planTotal: $("plan-total"),
+    countReady: $("count-ready"), countInProgress: $("count-in-progress"), countWaiting: $("count-waiting"),
+    countDone: $("count-done"), nextReadyTitle: $("next-ready-title")
+  };
+  function isObj(v) { return Boolean(v) && typeof v === "object" && !Array.isArray(v); }
+  function postToHost(p) { window.parent.postMessage(p, "*"); }
+  function fmtLabel(raw) {
+    if (typeof raw !== "string" || !raw.trim()) return "";
+    return raw.trim().replace(/[_-]+/g, " ").replace(/^\w/, function (c) { return c.toUpperCase(); });
+  }
+  function fmtDuration(ms) {
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
+    if (ms < 1000) return Math.round(ms) + "ms";
+    if (ms < 60000) return (ms / 1000).toFixed(1) + "s";
+    return Math.floor(ms / 60000) + "m " + Math.round((ms % 60000) / 1000) + "s";
+  }
+  function fmtTime(d) {
+    try { return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
+    catch (_) { return "just now"; }
+  }
+  function updateLoadingUI() {
+    const busy = state.hostBusy || state.inFlight > 0 || state.queue.length > 0;
+    el.loadingDot.hidden = !busy;
+    el.statusText.textContent = busy ? "Refreshing..." : state.lastUpdated ? "Updated " + state.lastUpdated : state.initialized ? "Ready" : "Connecting";
+  }
+  function showNotice(msg) { state.notice = msg; el.noticeMessage.textContent = msg; el.noticeBanner.hidden = false; }
+  function clearNotice() { state.notice = null; el.noticeBanner.hidden = true; el.noticeMessage.textContent = ""; }
+  function setSurfaceFromToolName(name) {
+    if (name === "magistr_context") state.surface = "direct";
+    else if (name === "context") state.surface = "unified";
+  }
+  function isUnknownToolError(errOrMsg) {
+    if (!errOrMsg) return false;
+    let code = null;
+    let text = "";
+    if (typeof errOrMsg === "string") {
+      text = errOrMsg;
+    } else if (isObj(errOrMsg) || errOrMsg instanceof Error) {
+      if (typeof errOrMsg.code === "number") code = errOrMsg.code;
+      if (typeof errOrMsg.message === "string") text = errOrMsg.message;
+      if (isObj(errOrMsg.error)) {
+        if (code === null && typeof errOrMsg.error.code === "number") code = errOrMsg.error.code;
+        if (!text && typeof errOrMsg.error.message === "string") text = errOrMsg.error.message;
+      }
+    }
+    if (code === -32601 || code === -32602) return true;
+    const lower = text.toLowerCase();
+    return lower.indexOf("unknown tool") !== -1 ||
+      lower.indexOf("unknown operation") !== -1 ||
+      lower.indexOf("not found") !== -1 ||
+      lower.indexOf("unknown method") !== -1;
+  }
+  function mapFailureCode(code) {
+    if (typeof code !== "string" || !code.trim()) return "";
+    const c = code.trim().toLowerCase();
+    if (c === "cancelled") return "Status update was cancelled.";
+    if (c === "operation_limit") return "Status query stopped before finishing.";
+    if (c === "receipt_limit") return "Status response was too large to display.";
+    if (c === "sandbox_failed") return "Status query could not run.";
+    if (c === "invalid_operation") return "Status query requested an unavailable action.";
+    if (c === "operation_failed") return "A status query failed.";
+    if (c === "invalid_program_result") return "Status query returned an unreadable response.";
+    return "Status query did not complete.";
+  }
+  function plainErrorText(raw, depth) {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (trimmed[0] === "{" || trimmed[0] === "[") {
+      if ((depth || 0) < 2) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (isObj(parsed)) return extractErrorFromObject(parsed, (depth || 0) + 1);
+        } catch (_) {}
+      }
+      return "";
+    }
+    return trimmed;
+  }
+  function extractErrorFromObject(obj, depth) {
+    if (!isObj(obj)) return "";
+    const d = depth || 0;
+    if (isObj(obj.failure)) {
+      const fm = plainErrorText(obj.failure.message, d);
+      if (fm) return fm;
+    }
+    if (isObj(obj.stopped)) {
+      const sm = plainErrorText(obj.stopped.message, d);
+      if (sm) return sm;
+    }
+    const msg = plainErrorText(obj.message, d);
+    if (msg) return msg;
+    if (typeof obj.error === "string") {
+      const em = plainErrorText(obj.error, d);
+      if (em) return em;
+    } else if (isObj(obj.error) && d < 2) {
+      const nested = extractErrorFromObject(obj.error, d + 1);
+      if (nested) return nested;
+    }
+    if (isObj(obj.failure) && typeof obj.failure.code === "string") {
+      return mapFailureCode(obj.failure.code);
+    }
+    return "";
+  }
+  function formatNoticeError(msg) {
+    const clean = (plainErrorText(msg, 0) || "Status query did not complete.").replace(/[.!?]+$/, "");
+    if (state.context || state.run || state.plan) return clean + ". Showing the last valid view.";
+    return clean + ".";
+  }
+  function applyHostContext(ctx) {
+    if (!isObj(ctx)) return;
+    if (isObj(ctx.toolInfo) && isObj(ctx.toolInfo.tool)) setSurfaceFromToolName(ctx.toolInfo.tool.name);
+    const root = document.documentElement, prevTheme = root.getAttribute("data-theme");
+    if (ctx.theme === "light" || ctx.theme === "dark") root.setAttribute("data-theme", ctx.theme);
+    const hasStyles = isObj(ctx.styles) && isObj(ctx.styles.variables);
+    if (hasStyles) {
+      const nextVars = ctx.styles.variables;
+      state.appliedHostVars.forEach(function (k) {
+        if (!(k in nextVars)) { root.style.removeProperty(k); state.appliedHostVars.delete(k); }
+      });
+      Object.keys(nextVars).forEach(function (k) {
+        const val = nextVars[k];
+        if (k.indexOf("--") === 0 && typeof val === "string" && val.trim()) { root.style.setProperty(k, val); state.appliedHostVars.add(k); }
+      });
+    } else if (ctx.theme && ctx.theme !== prevTheme) {
+      state.appliedHostVars.forEach(function (k) { root.style.removeProperty(k); });
+      state.appliedHostVars.clear();
+    }
+  }
+  function isRunStatus(o) { return isObj(o) && typeof o.project_id === "string" && typeof o.run_id === "string" && isObj(o.steps); }
+  function isPlanStatus(o) { return isObj(o) && isObj(o.counts) && Array.isArray(o.tasks); }
+  function isContext(o) {
+    if (!isObj(o) || isRunStatus(o) || isPlanStatus(o) || o.ok === false || isObj(o.failure) || isObj(o.stopped)) return false;
+    const hasPhaseOrCycle = typeof o.phase === "string" || typeof o.cycle === "string" || typeof o.phase_cycle === "string";
+    if (typeof o.project_id === "string") {
+      return typeof o.version === "number" || hasPhaseOrCycle || Array.isArray(o.checks) || isObj(o.step) || isObj(o.check_result);
+    }
+    return hasPhaseOrCycle || (Array.isArray(o.checks) && ("phase" in o || typeof o.version === "number"));
+  }
+  function validateAndExtract(payload) {
+    if (!isObj(payload)) return { ok: false, error: "Received an unreadable status update." };
+    if (payload.ok === false) {
+      const msg =
+        (isObj(payload.failure) && plainErrorText(payload.failure.message, 0)) ||
+        (isObj(payload.stopped) && plainErrorText(payload.stopped.message, 0)) ||
+        "Status query did not complete.";
+      return { ok: false, error: msg };
+    }
+    const out = { context: null, run: null, plan: null, checkResults: [] };
+    const ctxC = payload.context || payload.magistr_context || (isObj(payload.value) && (payload.value.context || payload.value.magistr_context));
+    if (isContext(ctxC)) out.context = ctxC;
+    else if (isContext(payload)) out.context = payload;
+    const runC = payload.run_status || payload.run || (isObj(payload.value) && (payload.value.run_status || payload.value.run));
+    if (isRunStatus(runC)) out.run = runC;
+    else if (isRunStatus(payload)) out.run = payload;
+    const planC = payload.plan_status || payload.plan || (isObj(payload.value) && (payload.value.plan_status || payload.value.plan));
+    if (isPlanStatus(planC)) out.plan = planC;
+    else if (isPlanStatus(payload)) out.plan = payload;
+    if (Array.isArray(payload.receipts)) {
+      for (let i = 0; i < payload.receipts.length; i += 1) {
+        const r = payload.receipts[i];
+        if (!isObj(r)) continue;
+        if (r.failed === true) {
+          const rMsg = isObj(r.result) ? extractErrorFromObject(r.result, 0) : "";
+          return { ok: false, error: rMsg || "One of the status queries failed." };
+        }
+        if (r.operation === "run_status" && isRunStatus(r.result)) out.run = r.result;
+        else if (r.operation === "plan_status" && isPlanStatus(r.result)) out.plan = r.result;
+        else if ((r.operation === "context" || r.operation === "magistr_context") && isContext(r.result)) out.context = r.result;
+      }
+    }
+    if (out.context && isObj(out.context.check_result) && typeof out.context.check_result.id === "string") out.checkResults.push(out.context.check_result);
+    if (Array.isArray(payload.check_results)) payload.check_results.forEach(function (cr) { if (isObj(cr) && typeof cr.id === "string") out.checkResults.push(cr); });
+    else if (isObj(payload.check_results)) Object.keys(payload.check_results).forEach(function (k) { if (isObj(payload.check_results[k])) out.checkResults.push(Object.assign({ id: k }, payload.check_results[k])); });
+    if (!out.context && !out.run && !out.plan) return { ok: false, error: "Received an incomplete status update." };
+    return { ok: true, data: out };
+  }
+  function applyValidatedData(data) {
+    if (data.context) state.context = data.context;
+    if (data.run) state.run = data.run;
+    if (data.plan) state.plan = data.plan;
+    data.checkResults.forEach(function (cr) { if (cr.id) state.checkResults[cr.id] = cr; });
+    state.lastUpdated = fmtTime(new Date());
+    render();
+  }
+  function parseToolResultPayload(result) {
+    if (!isObj(result)) return { ok: false, error: "Status tool returned no result." };
+    if (result.isError === true) {
+      let text = "";
+      if (Array.isArray(result.content)) {
+        for (let i = 0; i < result.content.length; i += 1) {
+          const item = result.content[i];
+          if (isObj(item) && item.type === "text" && typeof item.text === "string" && item.text.trim()) {
+            text = item.text.trim();
+            break;
+          }
+        }
+      }
+      if (text) {
+        if (text[0] === "{" || text[0] === "[") {
+          try {
+            const obj = JSON.parse(text);
+            if (isObj(obj)) {
+              const code = typeof obj.code === "number" ? obj.code : (isObj(obj.error) && typeof obj.error.code === "number" ? obj.error.code : undefined);
+              const extracted = extractErrorFromObject(obj, 0);
+              return { ok: false, error: extracted || "Status query did not complete.", code: code };
+            }
+          } catch (_) {}
+          return { ok: false, error: "Status query did not complete." };
+        }
+        return { ok: false, error: text };
+      }
+      if (isObj(result.structuredContent)) {
+        const extracted = extractErrorFromObject(result.structuredContent, 0);
+        return { ok: false, error: extracted || "Status query did not complete." };
+      }
+      return { ok: false, error: "Status query failed." };
+    }
+    let raw = null;
+    if (isObj(result.structuredContent)) raw = result.structuredContent;
+    else if (Array.isArray(result.content)) {
+      for (let i = 0; i < result.content.length; i += 1) {
+        const item = result.content[i];
+        if (isObj(item) && item.type === "text" && typeof item.text === "string") {
+          try { raw = JSON.parse(item.text); } catch (_) { return { ok: false, error: "Status response could not be read." }; }
+          break;
+        }
+      }
+    }
+    return validateAndExtract(raw);
+  }
+  function getChecksForView() {
+    const run = state.run;
+    if (run && isObj(run.active_step) && Array.isArray(run.active_step.checks)) return run.active_step.checks;
+    if (state.context && isObj(state.context.step) && isObj(state.context.step.record) && Array.isArray(state.context.step.record.checks)) return state.context.step.record.checks;
+    if (run && !run.active_step && Array.isArray(run.checks)) return run.checks;
+    return [];
+  }
+  function normalizeCheck(check, index) {
+    const cr = (check && check.check_result_id && state.checkResults[check.check_result_id]) || null;
+    const outcome = cr && isObj(cr.outcome) ? cr.outcome : null;
+    const exec = (check && isObj(check.execution) ? check.execution : null) || (outcome && isObj(outcome.execution) ? outcome.execution : null);
+    return {
+      key: (check && typeof check.check_result_id === "string" && check.check_result_id) || ((check && check.name ? check.name : "check") + "::" + (check && check.timestamp ? check.timestamp : index) + "::" + index),
+      name: typeof check.name === "string" && check.name ? check.name : "Check " + (index + 1),
+      type: typeof check.type === "string" ? fmtLabel(check.type) : "",
+      passed: Boolean(check.passed), required: Boolean(check.required), verified: Boolean(check.verified),
+      reused: Boolean((check && check.reused === true) || (exec && exec.kind === "reused")),
+      command: (typeof check.command === "string" && check.command) || (outcome && typeof outcome.command === "string" ? outcome.command : ""),
+      exitCode: typeof check.exit_code === "number" ? check.exit_code : (outcome && typeof outcome.exit_code === "number" ? outcome.exit_code : (exec && exec.kind === "exited" && typeof exec.code === "number" ? exec.code : null)),
+      durationMs: typeof check.duration_ms === "number" ? check.duration_ms : (typeof check.duration === "number" ? check.duration : (cr && typeof cr.duration_ms === "number" ? cr.duration_ms : null)),
+      details: (typeof check.details === "string" && check.details) || (outcome && typeof outcome.details === "string" ? outcome.details : ""),
+      timestamp: typeof check.timestamp === "string" ? check.timestamp : ""
+    };
+  }
+  function clearNode(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function makeNode(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
+  function makePill(text, cls) { return makeNode("span", "pill" + (cls ? " " + cls : ""), text); }
+  function renderDetail(item) {
+    clearNode(el.checkDetail);
+    if (!item) { el.checkDetail.appendChild(makeNode("p", "empty-note", "Select a check to inspect its command and output.")); return; }
+    const head = makeNode("div", "detail-header");
+    head.appendChild(makeNode("h3", "detail-title", item.name));
+    const badges = makeNode("div", "check-badges");
+    if (item.reused) badges.appendChild(makePill("Reused", "pill-reused"));
+    badges.appendChild(makePill(item.passed ? "Pass" : "Fail", item.passed ? "pill-pass" : "pill-fail"));
+    head.appendChild(badges);
+    el.checkDetail.appendChild(head);
+    const facts = makeNode("div", "detail-facts");
+    if (item.type) facts.appendChild(makeNode("span", "", "Type: " + item.type));
+    facts.appendChild(makeNode("span", "", item.required ? "Required" : "Optional"));
+    facts.appendChild(makeNode("span", "", item.verified ? "Verified run" : "Self-reported"));
+    if (item.exitCode !== null) facts.appendChild(makeNode("span", "", "Exit code: " + item.exitCode));
+    const dur = fmtDuration(item.durationMs);
+    if (dur) facts.appendChild(makeNode("span", "", "Duration: " + dur));
+    if (item.timestamp) facts.appendChild(makeNode("span", "", "Recorded: " + item.timestamp.slice(0, 19).replace("T", " ")));
+    el.checkDetail.appendChild(facts);
+    if (item.command) el.checkDetail.appendChild(makeNode("code", "detail-cmd", item.command));
+    el.checkDetail.appendChild(makeNode("pre", "detail-output", item.details || "No output captured for this check."));
+  }
+  function selectCheckByIndex(items, index, focusRow) {
+    if (!items.length) return;
+    const clamped = Math.max(0, Math.min(index, items.length - 1));
+    state.selectedCheckKey = items[clamped].key;
+    const buttons = el.checksList.querySelectorAll('[role="option"]');
+    for (let i = 0; i < buttons.length; i += 1) {
+      const active = i === clamped;
+      buttons[i].setAttribute("aria-selected", active ? "true" : "false");
+      buttons[i].tabIndex = active ? 0 : -1;
+      if (active && focusRow) buttons[i].focus();
+    }
+    renderDetail(items[clamped]);
+  }
+  function render() {
+    const ctx = state.context, run = state.run, plan = state.plan;
+    el.projectName.textContent = (ctx && ctx.project_name) || (run && run.project_id) || (ctx && ctx.project_id) || (plan && plan.project_id) || "Magistr";
+    el.phasePill.textContent = ctx && ctx.phase ? fmtLabel(ctx.phase) : (run && run.active_step ? "Active" : "Idle");
+    const step = (run && isObj(run.active_step)) ? run.active_step : (ctx && isObj(ctx.step) && isObj(ctx.step.record) ? ctx.step.record : null);
+    if (step) {
+      el.stepTitle.textContent = step.title || step.id || "Current step";
+      el.stepStatusPill.textContent = step.status ? fmtLabel(step.status) : "Active";
+      el.stepStatusPill.className = "pill " + (step.status === "done" ? "pill-pass" : step.status === "waiting" ? "pill-warn" : "pill-phase");
+      el.stepTypePill.textContent = step.type ? fmtLabel(step.type) : "";
+      el.stepTypePill.hidden = !step.type;
+      const pLen = Array.isArray(step.progress) ? step.progress.length : 0;
+      el.stepProgress.textContent = "Progress: " + pLen + (pLen === 1 ? " update" : " updates");
+    } else {
+      el.stepTitle.textContent = "No active step";
+      el.stepStatusPill.textContent = "Idle";
+      el.stepStatusPill.className = "pill";
+      el.stepTypePill.hidden = true;
+      el.stepProgress.textContent = "Progress: 0 updates";
+    }
+    const stepsDone = run && isObj(run.steps) && typeof run.steps.done === "number" ? run.steps.done : 0;
+    const stepsTotal = run && isObj(run.steps) && typeof run.steps.total === "number" ? run.steps.total : 0;
+    el.runStepsSummary.textContent = "Steps: " + stepsDone + " of " + stepsTotal + " done";
+    el.goalSummary.textContent = (run && isObj(run.goal) && typeof run.goal.description === "string" && run.goal.description.trim())
+      ? run.goal.description.trim() : "Refresh or open a work goal to view the active step and verification status.";
+    const checks = getChecksForView().map(normalizeCheck);
+    const passedCount = checks.filter(function (c) { return c.passed; }).length, failedCount = checks.length - passedCount;
+    el.checksSummary.textContent = !checks.length ? "0 checks" : failedCount ? (passedCount + " passed · " + failedCount + " failed") : (passedCount + " passed");
+    el.checksSummary.className = !checks.length ? "pill" : failedCount ? "pill pill-fail" : "pill pill-pass";
+    clearNode(el.checksList);
+    if (!checks.length) {
+      state.selectedCheckKey = null;
+      el.checksList.appendChild(makeNode("p", "empty-note", "No checks recorded for this step yet."));
+      renderDetail(null);
+    } else {
+      let selectedIndex = checks.findIndex(function (c) { return c.key === state.selectedCheckKey; });
+      if (selectedIndex < 0) selectedIndex = 0;
+      state.selectedCheckKey = checks[selectedIndex].key;
+      checks.forEach(function (item, index) {
+        const btn = makeNode("button", "check-row");
+        btn.type = "button"; btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", index === selectedIndex ? "true" : "false");
+        btn.tabIndex = index === selectedIndex ? 0 : -1;
+        const rowHead = makeNode("div", "check-row-head");
+        rowHead.appendChild(makeNode("span", "check-name", item.name));
+        const badges = makeNode("div", "check-badges");
+        if (item.reused) badges.appendChild(makePill("Reused", "pill-reused"));
+        badges.appendChild(makePill(item.passed ? "Pass" : "Fail", item.passed ? "pill-pass" : "pill-fail"));
+        rowHead.appendChild(badges);
+        btn.appendChild(rowHead);
+        if (item.command) btn.appendChild(makeNode("code", "check-cmd", item.command));
+        const meta = makeNode("div", "check-row-meta");
+        if (item.exitCode !== null) meta.appendChild(makeNode("span", "", "Exit " + item.exitCode));
+        const dur = fmtDuration(item.durationMs);
+        if (dur) meta.appendChild(makeNode("span", "", dur));
+        if (item.type) meta.appendChild(makeNode("span", "", item.type));
+        if (meta.childNodes.length) btn.appendChild(meta);
+        btn.addEventListener("click", function () { selectCheckByIndex(checks, index, true); });
+        btn.addEventListener("keydown", function (e) {
+          if (e.key === "ArrowDown") { e.preventDefault(); selectCheckByIndex(checks, index + 1, true); }
+          else if (e.key === "ArrowUp") { e.preventDefault(); selectCheckByIndex(checks, index - 1, true); }
+          else if (e.key === "Home") { e.preventDefault(); selectCheckByIndex(checks, 0, true); }
+          else if (e.key === "End") { e.preventDefault(); selectCheckByIndex(checks, checks.length - 1, true); }
+          else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectCheckByIndex(checks, index, true); }
+        });
+        el.checksList.appendChild(btn);
+      });
+      renderDetail(checks[selectedIndex]);
+    }
+    if (plan && isObj(plan.counts)) {
+      const c = plan.counts;
+      const ready = typeof c.ready === "number" ? c.ready : (typeof c.to_do === "number" ? c.to_do : 0);
+      const inProg = typeof c.in_progress === "number" ? c.in_progress : 0;
+      const waiting = typeof c.waiting === "number" ? c.waiting : 0;
+      const done = typeof c.done === "number" ? c.done : 0;
+      const total = typeof c.total === "number" ? c.total : (ready + inProg + waiting + done);
+      el.countReady.textContent = String(ready); el.countInProgress.textContent = String(inProg);
+      el.countWaiting.textContent = String(waiting); el.countDone.textContent = String(done);
+      el.planTotal.textContent = total + (total === 1 ? " task" : " tasks");
+      let nextTitle = "No ready task";
+      if (typeof plan.next === "string" && plan.next) {
+        const match = Array.isArray(plan.tasks) && plan.tasks.find(function (t) { return isObj(t) && t.id === plan.next; });
+        nextTitle = (match && (match.title || match.name)) || plan.next;
+      }
+      el.nextReadyTitle.textContent = nextTitle;
+    } else {
+      el.countReady.textContent = "0"; el.countInProgress.textContent = "0";
+      el.countWaiting.textContent = "0"; el.countDone.textContent = "0";
+      el.planTotal.textContent = "0 tasks"; el.nextReadyTitle.textContent = "No ready task";
+    }
+    updateLoadingUI();
+  }
+  function drainQueue() {
+    while (state.inFlight < MAX_IN_FLIGHT && state.queue.length > 0) {
+      const job = state.queue.shift(), id = state.nextId++;
+      state.inFlight += 1; state.pending.set(id, job); updateLoadingUI();
+      try {
+        postToHost({ jsonrpc: "2.0", id: id, method: "tools/call", params: { name: job.name, arguments: job.args } });
+      } catch (_) {
+        state.pending.delete(id); state.inFlight = Math.max(0, state.inFlight - 1); updateLoadingUI();
+        showNotice("Could not send status request."); job.reject(new Error("Could not send status request."));
+      }
+    }
+  }
+  function callServerTool(name, args, opts) {
+    const options = isObj(opts) ? opts : {};
+    return new Promise(function (resolve, reject) {
+      state.queue.push({
+        name: String(name),
+        args: isObj(args) ? args : {},
+        suppressUnknownNotice: Boolean(options.suppressUnknownNotice),
+        resolve: resolve,
+        reject: reject
+      });
+      drainQueue();
+    });
+  }
+  function handleToolResponse(id, msg) {
+    const job = state.pending.get(id);
+    if (!job) return;
+    state.pending.delete(id); state.inFlight = Math.max(0, state.inFlight - 1);
+    drainQueue(); updateLoadingUI();
+    if (msg.error) {
+      const rawMsg = isObj(msg.error) && typeof msg.error.message === "string" && msg.error.message.trim()
+        ? msg.error.message.trim()
+        : "Status request returned an error.";
+      const err = new Error(rawMsg);
+      if (isObj(msg.error) && typeof msg.error.code === "number") err.code = msg.error.code;
+      if (!(job.suppressUnknownNotice && isUnknownToolError(err))) {
+        showNotice(formatNoticeError(rawMsg));
+      }
+      job.reject(err);
+      return;
+    }
+    const parsed = parseToolResultPayload(msg.result);
+    if (!parsed.ok) {
+      const err = new Error(parsed.error);
+      if (parsed.code !== undefined) err.code = parsed.code;
+      if (!(job.suppressUnknownNotice && isUnknownToolError(err))) {
+        showNotice(formatNoticeError(parsed.error));
+      }
+      job.reject(err);
+      return;
+    }
+    job.resolve(parsed.data);
+  }
+  function refreshDirect() {
+    let failed = false;
+    return Promise.all([
+      callServerTool("magistr_context", {}).then(applyValidatedData).catch(function () { failed = true; }),
+      callServerTool("run_status", {}).then(applyValidatedData).catch(function () { failed = true; }),
+      callServerTool("plan_status", {}).then(applyValidatedData).catch(function () { failed = true; })
+    ]).then(function () { if (!failed) clearNotice(); });
+  }
+  function refreshAll() {
+    if (state.surface === "direct") return refreshDirect();
+    const isAuto = state.surface === "auto";
+    const errors = [];
+    return Promise.all([
+      callServerTool("context", {}, { suppressUnknownNotice: isAuto })
+        .then(applyValidatedData)
+        .catch(function (err) { errors.push(err); }),
+      callServerTool("execute", { source: EXECUTE_SOURCE }, { suppressUnknownNotice: isAuto })
+        .then(applyValidatedData)
+        .catch(function (err) { errors.push(err); })
+    ]).then(function () {
+      if (!errors.length) { clearNotice(); return; }
+      if (isAuto && errors.some(isUnknownToolError)) {
+        state.surface = "direct";
+        clearNotice();
+        return refreshDirect();
+      }
+    });
+  }
+  function hydrateDirect() {
+    return Promise.all([
+      callServerTool("run_status", {}).then(applyValidatedData),
+      callServerTool("plan_status", {}).then(applyValidatedData)
+    ]);
+  }
+  function maybeHydrateFromContextOnly(extracted) {
+    if (state.autoHydrated || !state.initialized) return;
+    if (extracted.context && !state.run && !state.plan) {
+      state.autoHydrated = true;
+      if (state.surface === "direct") {
+        hydrateDirect().catch(function () {});
+        return;
+      }
+      const isAuto = state.surface === "auto";
+      callServerTool("execute", { source: EXECUTE_SOURCE }, { suppressUnknownNotice: isAuto })
+        .then(applyValidatedData)
+        .catch(function (err) {
+          if (isAuto && state.surface === "auto" && isUnknownToolError(err)) {
+            state.surface = "direct";
+            clearNotice();
+            return hydrateDirect().catch(function () {});
+          }
+        });
+    }
+  }
+  function handleMessage(event) {
+    const msg = event && event.data;
+    if (!isObj(msg) || msg.jsonrpc !== "2.0") return;
+    if (typeof msg.method === "string") {
+      if (msg.method === "ping" && msg.id !== undefined && msg.id !== null) postToHost({ jsonrpc: "2.0", id: msg.id, result: {} });
+      else if (msg.method === "ui/notifications/host-context-changed") applyHostContext(msg.params);
+      else if (msg.method === "ui/notifications/tool-input") {
+        if (isObj(msg.params)) {
+          const toolName = typeof msg.params.name === "string"
+            ? msg.params.name
+            : (isObj(msg.params.tool) && typeof msg.params.tool.name === "string" ? msg.params.tool.name : "");
+          setSurfaceFromToolName(toolName);
+        }
+        state.hostBusy = true; updateLoadingUI();
+      }
+      else if (msg.method === "ui/notifications/tool-result") {
+        state.hostBusy = false;
+        const parsed = parseToolResultPayload(msg.params);
+        if (!parsed.ok) { showNotice(formatNoticeError(parsed.error)); updateLoadingUI(); return; }
+        clearNotice(); applyValidatedData(parsed.data); maybeHydrateFromContextOnly(parsed.data);
+      }
+      return;
+    }
+    if (msg.id === INIT_ID && !state.initialized) {
+      if (msg.error || !isObj(msg.result)) { showNotice("Could not connect to the host."); return; }
+      applyHostContext(msg.result.hostContext); state.initialized = true;
+      postToHost({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }); updateLoadingUI();
+      if (state.context && !state.run && !state.plan) maybeHydrateFromContextOnly({ context: state.context });
+      return;
+    }
+    if (msg.id !== undefined && msg.id !== null && state.pending.has(msg.id)) handleToolResponse(msg.id, msg);
+  }
+  el.refreshBtn.addEventListener("click", function () { refreshAll(); });
+  el.noticeDismiss.addEventListener("click", clearNotice);
+  document.addEventListener("keydown", function (e) {
+    if (e.ctrlKey || e.metaKey || e.altKey || (e.key !== "r" && e.key !== "R")) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    e.preventDefault(); refreshAll();
+  });
+  window.magistrView = { callServerTool: callServerTool };
+  window.addEventListener("message", handleMessage);
+  postToHost({ jsonrpc: "2.0", id: INIT_ID, method: "ui/initialize", params: { protocolVersion: "2026-01-26", appInfo: { name: "Magistr", version: "1.0.0" }, appCapabilities: {} } });
+})();
+</script>
+</body>
+</html>

@@ -31,6 +31,7 @@ use rmcp::{
     task_manager::TaskManager,
 };
 
+use super::app_views::AppViews;
 use super::cache::{catalog, live_state};
 use super::progress::Heartbeat;
 use super::resources::{
@@ -762,21 +763,25 @@ impl ServerHandler for UnifiedService {
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(catalog(ListToolsResult::with_all_items(
-            self.list_tools_view(),
-        )))
+        let mut tools = self.list_tools_view();
+        if AppViews::request_supports_mcp_apps(&context) {
+            AppViews::decorate_tools(&mut tools);
+        }
+        Ok(catalog(ListToolsResult::with_all_items(tools)))
     }
 
     async fn list_resources(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        Ok(catalog(ListResourcesResult::with_all_items(
-            Self::resource_catalog(),
-        )))
+        let mut resources = Self::resource_catalog();
+        if AppViews::request_supports_mcp_apps(&context) {
+            resources.extend(AppViews::list_ui_resources());
+        }
+        Ok(catalog(ListResourcesResult::with_all_items(resources)))
     }
 
     async fn list_resource_templates(
@@ -797,9 +802,22 @@ impl ServerHandler for UnifiedService {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let uri = request.uri.as_str();
+        if AppViews::is_ui_uri(uri) {
+            if AppViews::request_supports_mcp_apps(&context)
+                && let Some(result) = AppViews::read_ui_resource(uri)
+            {
+                return Ok(live_state(result).into());
+            }
+            return Err(ErrorData::resource_not_found(
+                format!(
+                    "unknown resource '{uri}'; available: {PLAN_URI}, {PINNED_URI}, {DIGEST_PREFIX}<n>h|<n>d"
+                ),
+                None,
+            ));
+        }
         if uri == PLAN_URI {
             let engine = self.plan.engine();
             let mut guard = engine.lock().map_err(|_| Self::lock_poisoned())?;

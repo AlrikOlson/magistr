@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "renderer": "chromium",
+  "renderer_version": "153.0.8010.12",
+  "timestamp": "2026-12-05T23:45:01.401452+00:00",
+  "html_sha256": "aaca96cd1c1884931ff680a05f78cf4f6e855cf0463acae33b4c70086aae4bcf",
+  "html_bytes": 43516,
+  "viewports": {
+    "overview-compact-light.png": {
+      "width": 360,
+      "height": 1087
+    },
+    "overview-compact-dark.png": {
+      "width": 360,
+      "height": 1087
+    },
+    "overview-desktop-light.png": {
+      "width": 960,
+      "height": 720
+    },
+    "overview-desktop-dark.png": {
+      "width": 960,
+      "height": 720
+    }
+  },
+  "images": {
+    "overview-compact-light.png": "4313372a184c809e6356df1aae89676837e899a06f688b9c94b1c0b83bf08e75",
+    "overview-compact-dark.png": "1fe157b7eb798a8d5a2d3102296018a2fe321f3e2c85e44f2d86e5d500eac7c7",
+    "overview-desktop-light.png": "7dc2809d5562d77ed7e9d8483b6f3812b6470a78f31f7ab871403b742f11860d",
+    "overview-desktop-dark.png": "4c1ba773488dc95ba846517dd27a6762dc19520290cdc8bd2b7f3866158faa7a"
+  },
+  "checks": {
+    "static_sandbox": true,
+    "zero_network_and_storage": true,
+    "mcp_apps_handshake": true,
+    "empty_state_initial_render": true,
+    "initial_tool_result_render": true,
+    "concurrency_cap_max_4": true,
+    "receipt_validation_non_destructive": true,
+    "plain_language_error_extraction": true,
+    "theme_switching": true,
+    "keyboard_navigation": true,
+    "layout_bounds_compact_360x760": true,
+    "compact_unclipped_full_stack": true,
+    "layout_bounds_desktop_960x720": true,
+    "direct_surface_fallback": true
+  },
+  "passed": true
+}
