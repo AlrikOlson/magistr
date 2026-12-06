@@ -105,10 +105,26 @@ Result: exit `0`, `status: "SUCCESS"`:
 - `crates/magistr-cli/templates/skills/workspace-routing/references/rust-patterns.md`: 4,193 bytes / 46 lines.
 - All emitted rules and skill bodies across `Codex`, `Claude`, and `Antigravity` are checked against `< 24,000` bytes and `< 500` lines by `antigravity_emitter.tests.rs` and `workflow_skills.tests.rs`.
 
-## 7. Not Run / Waiting on Owner
+## 7. Headless Verification: Antigravity App Language Server & agy acp (2026-12-06)
 
-- **Antigravity App Customizations live check**: **Not run.** Commands in this agent environment execute inside Antigravity's isolated Windows desktop (`exebox-K5SUW7AYK6US334QKY22LIIDGJ`), which cannot observe or interact with the user's interactive desktop (`WinSta0\Default`; `Get-Process Antigravity` reports `MainWindowHandle = 0` and `EnumWindows` returns zero visible windows).
-- **Interactive `agy` `/mcp` view**: **Not run** (`agy -p "/mcp"` is unsupported in print mode).
-- **Owner check owed to close `agy-plugin-render`:**
-  1. In a throwaway directory, initialize a project with `magistr init --agent antigravity --yes` (using a build containing this change) and open that folder in the Antigravity App on the interactive desktop.
-  2. Confirm the rendered `magistr` plugin appears under **Customizations** (with its Magistr MCP server, rules, and 9 skills), and optionally confirm `/mcp` lists `magistr` in an interactive `agy` session.
+Script: `scripts/agy-headless-check.py`
+
+Command (run inside an Antigravity session providing `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN`):
+
+```powershell
+python scripts/agy-headless-check.py --require-app-ls
+```
+
+Note: Running with `--require-app-ls` inside an Antigravity session reads `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` from the session environment to query the live App Language Server directly (and never prints or logs the CSRF token). When `ANTIGRAVITY_LS_ADDRESS` is unset and `--require-app-ls` is omitted, the harness skips the Language Server check instead of failing.
+
+Observed result (exit `0`, 2026-12-06):
+
+- **Fixture setup (`git init -q` + `target/debug/magistr.exe init --agent antigravity --yes`)**: generated `plugin.json`, `mcp_config.json`, 3 rule files (`conventions.md`, `tools.md`, `workflow.md`), and all 9 skill `SKILL.md` files under `<fixture>\.agents\plugins\magistr`.
+- **Strict plugin validation (`agy.exe plugin validate --strict --json`)**: passed with `0` errors, `0` warnings, `1` optional `logo` note, and `components: {agents: 0, hooks: 0, mcpServers: 1, rules: 3, sidecars: 0, skills: 9}`.
+- **ACP slash-command discovery (`agy acp` `initialize` + `session/new` -> `available_commands_update`)**: reported `acpCommandsCount: 27`, including all 9 Magistr workflow skills (`craft`, `init`, `next`, `next-loop`, `roadmap`, `roadmap-refresh`, `signals`, `validate`, `workspace-routing`).
+- **Antigravity App Language Server (`GET /healthz` + `POST /exa.language_server_pb.LanguageServerService/GetAllPlugins`)**:
+  - `pluginName: "magistr"`, `disabled: false` (matched by fixture plugin path)
+  - `mcpServerName: "magistr_magistr"` (`originalServerName: "magistr"`), `timeoutSeconds: 900`, `eagerToolsCount: 12` (all 12 direct tools marked `eager: true`)
+  - `rulesCount: 3` (`conventions.md`, `tools.md`, `workflow.md` matched under the fixture plugin `rules/` directory)
+  - `skills`: all 9 workflow skills (`craft`, `init`, `next`, `next-loop`, `roadmap`, `roadmap-refresh`, `signals`, `validate`, `workspace-routing`)
+- **Scope note**: This verifies live Antigravity App Language Server plugin loading (`GetAllPlugins` RPC) and `agy acp` command discovery headlessly; it does not claim interactive mouse-click or visual UI inspection of the Antigravity App Customizations screen or the interactive `agy` `/mcp` view.
