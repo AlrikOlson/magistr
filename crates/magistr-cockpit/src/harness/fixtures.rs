@@ -133,6 +133,8 @@ pub fn run_step(id: &str, title: &str) -> Step {
         progress: Vec::new(),
         waiting_reason: None,
         decision_thread: None,
+        owner_session_id: None,
+        follow_ups: Vec::new(),
     }
 }
 

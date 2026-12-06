@@ -43,7 +43,7 @@ impl FamilyServices {
         evidence: Option<Arc<dyn EvidencePort>>,
     ) -> Self {
         let decision = DecisionUseCases::new(Arc::new(Mutex::new(decision)));
-        let mut run = RunUseCases::new(Arc::new(Mutex::new(run)));
+        let mut run = RunUseCases::new(Arc::new(Mutex::new(run))).with_decision(decision.clone());
         if let Some(evidence) = evidence {
             run = run.with_evidence(evidence);
         }
@@ -63,7 +63,8 @@ impl FamilyServices {
         engine: RunEngine,
         evidence: Option<Arc<dyn EvidencePort>>,
     ) -> Self {
-        let mut run = RunUseCases::new(Arc::new(Mutex::new(engine)));
+        let mut run =
+            RunUseCases::new(Arc::new(Mutex::new(engine))).with_decision(self.decision.clone());
         if let Some(evidence) = evidence {
             run = run.with_evidence(evidence);
         }

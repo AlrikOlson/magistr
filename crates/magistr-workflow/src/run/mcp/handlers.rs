@@ -5,17 +5,99 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::follow_up_args::{FollowUpAction, FollowUpArgs};
 use super::service::RunService;
 use super::step_result::StepResult;
+use crate::run::application::RunError;
 use crate::run::domain::artifact::{Artifact, ArtifactType};
 use crate::run::domain::check::CheckType;
 use crate::run::domain::goal::VerificationMode;
 use crate::run::domain::progress::ProgressType;
 use crate::run::domain::step::StepType;
+use crate::run::output_schemas::follow_up_action_output::FollowUpActionOutput;
 
 impl RunService {
     pub(crate) fn make_tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
         Self::tool_router()
+    }
+
+    fn handle_follow_up(&self, args: FollowUpArgs) -> Result<FollowUpActionOutput, RunError> {
+        let to_json = |item: crate::run::domain::follow_up::StepFollowUp| {
+            serde_json::to_value(item).map_err(|err| {
+                RunError::refused(
+                    "invalid_state",
+                    format!("Could not encode follow-up result: {err}"),
+                )
+            })
+        };
+        match args.action {
+            FollowUpAction::Dismiss => {
+                let reason = args
+                    .reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        RunError::invalid_args("A reason is required to dismiss a follow-up item.")
+                    })?;
+                let observed = self.use_cases.dismiss_follow_up(
+                    args.step_id.as_deref(),
+                    &args.path,
+                    reason,
+                )?;
+                Ok(FollowUpActionOutput {
+                    action: "dismiss".to_owned(),
+                    step_id: observed.value.step_id,
+                    to_step_id: None,
+                    decision_note: Some(observed.value.decision_note),
+                    follow_up: to_json(observed.value.follow_up)?,
+                })
+            }
+            FollowUpAction::Handoff => {
+                let to_step_id = args
+                    .to_step_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        RunError::invalid_args(
+                            "A pending destination step id is required to hand off a follow-up item.",
+                        )
+                    })?;
+                let observed = self.use_cases.handoff_follow_up(
+                    args.step_id.as_deref(),
+                    &args.path,
+                    to_step_id,
+                )?;
+                Ok(FollowUpActionOutput {
+                    action: "handoff".to_owned(),
+                    step_id: observed.value.from_step_id,
+                    to_step_id: Some(observed.value.to_step_id),
+                    decision_note: None,
+                    follow_up: to_json(observed.value.follow_up)?,
+                })
+            }
+            FollowUpAction::Reopen => {
+                let observed = self.use_cases.reopen_follow_up_with_step(
+                    args.step_id.as_deref(),
+                    &args.path,
+                    args.reason.as_deref(),
+                    None,
+                    None,
+                )?;
+                let (step_id, follow_up) = observed.value;
+                Ok(FollowUpActionOutput {
+                    action: "reopen".to_owned(),
+                    step_id,
+                    to_step_id: None,
+                    decision_note: None,
+                    follow_up: to_json(follow_up)?,
+                })
+            }
+            FollowUpAction::Unknown => Err(RunError::invalid_args(
+                "Choose action: 'dismiss', 'handoff', or 'reopen'.",
+            )),
+        }
     }
 }
 
@@ -312,10 +394,12 @@ impl RunService {
     pub async fn start_step(
         &self,
         Parameters(args): Parameters<StartArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
+        let session_id = Self::session_id_from_meta(&context);
         Self::typed_result(
             self.use_cases
-                .start_step(&args.step_id)
+                .start_step_for_session(&args.step_id, session_id)
                 .map(|observed| observed.map(StepResult::from)),
         )
     }
@@ -348,7 +432,7 @@ impl RunService {
 
     #[tool(
         name = "finish_step",
-        description = "Close a step and record what was produced.\n\nInputs: step_id (required), artifacts (array of {type, ref, description}).\n\nReturns: the finished step.\n\nPitfalls: can only finish an active or waiting step. Refused if the latest result of any required check recorded on the step failed, is unverified (except a passing review check), unsettled, or no longer matches the current source; the refusal names each check. Steps with no required checks are unaffected.",
+        description = "Close a step and record what was produced.\n\nInputs: step_id (required), artifacts (array of {type, ref, description}).\n\nReturns: the finished step.\n\nPitfalls: can only finish an active or waiting step. Refused if the latest result of any required check recorded on the step failed, is unverified (except a passing review check), unsettled, or no longer matches the current source; the refusal names each check. Steps with no required checks or open blocking follow-ups are unaffected.",
         annotations(
             title = "Complete step",
             read_only_hint = false,
@@ -363,7 +447,11 @@ impl RunService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let artifacts = args.artifacts.into_iter().map(Artifact::from).collect();
-        match self.use_cases.complete_step(&args.step_id, artifacts) {
+        let session_id = Self::session_id_from_meta(&context);
+        match self
+            .use_cases
+            .complete_step_for_session(&args.step_id, artifacts, session_id)
+        {
             Ok(observed) => {
                 let step = observed.value.clone();
                 let mut result = Self::typed_result(Ok(observed.map(StepResult::from)))?;
@@ -561,6 +649,24 @@ impl RunService {
         Parameters(_): Parameters<NoArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         Self::typed_result(self.use_cases.status())
+    }
+
+    #[tool(
+        name = "run_follow_up",
+        description = "Handle a step follow-up: dismiss with a reason, hand off to a pending step, or reopen.\n\nInputs: action ('dismiss'|'handoff'|'reopen'), path, step_id?, reason? (required for dismiss), to_step_id? (required for handoff).\n\nReturns: {action, step_id, to_step_id?, decision_note?, follow_up}.",
+        annotations(
+            title = "Handle follow-up",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false,
+        )
+    )]
+    pub async fn run_follow_up(
+        &self,
+        Parameters(args): Parameters<FollowUpArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Self::typed_result(self.handle_follow_up(args))
     }
 
     #[tool(

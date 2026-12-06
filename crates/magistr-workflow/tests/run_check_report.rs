@@ -201,7 +201,7 @@ fn service() -> RunService {
 }
 
 async fn active_step(svc: &RunService) {
-    use magistr_workflow::run::mcp::handlers::{PlanAction, PlanArgs, RunOpenArgs, StartArgs};
+    use magistr_workflow::run::mcp::handlers::{PlanAction, PlanArgs, RunOpenArgs};
     use rmcp::handler::server::wrapper::Parameters;
     svc.run_open(Parameters(RunOpenArgs {
         description: "structured results".into(),
@@ -223,11 +223,7 @@ async fn active_step(svc: &RunService) {
     }))
     .await
     .unwrap();
-    svc.start_step(Parameters(StartArgs {
-        step_id: "check".into(),
-    }))
-    .await
-    .unwrap();
+    svc.use_cases().start_step("check").unwrap();
 }
 
 fn check_args(command: Option<&str>, report: Option<ReportArg>) -> CheckArgs {

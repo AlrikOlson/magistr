@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -5,6 +6,7 @@ use std::path::PathBuf;
 use magistr_workflow_contracts::{Observed, ReadError, ReadErrorKind, ReadSource, WriteError};
 use serde::{Deserialize, Serialize};
 
+use super::follow_up_cursor::FollowUpCursor;
 use super::saved_cycle::SavedCycle;
 use crate::infra::read_json;
 use crate::run::application::RunError;
@@ -27,6 +29,10 @@ pub(crate) struct PersistedState {
     pub(crate) execution: ExecutionIdentity,
     pub(crate) selection_revision: u64,
     pub(crate) saved_cycles: Vec<SavedCycle>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) follow_up_cursors: BTreeMap<String, FollowUpCursor>,
+    #[serde(default)]
+    pub(crate) latest_read_seq: u64,
 }
 
 impl PersistedState {
@@ -62,6 +68,8 @@ impl PersistedState {
             execution: ExecutionIdentity::fresh(),
             selection_revision: 0,
             saved_cycles: Vec::new(),
+            follow_up_cursors: BTreeMap::new(),
+            latest_read_seq: 0,
         }
     }
 

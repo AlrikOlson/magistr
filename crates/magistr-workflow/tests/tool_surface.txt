@@ -1,7 +1,7 @@
 # Written by tests/unified_service.rs::records_the_measured_tool_surface.
 # A RECORD, NOT A CHECK — nothing here is asserted. The ceiling is
 # tools_list_payload_stays_within_budget; this file is the slope.
-tools 56
-wire_bytes 153743
-model_facing_bytes 56547
-description_bytes 27830
+tools 57
+wire_bytes 154988
+model_facing_bytes 57251
+description_bytes 28145

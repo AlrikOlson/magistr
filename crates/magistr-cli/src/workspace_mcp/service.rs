@@ -1,7 +1,9 @@
 use std::{borrow::Cow, sync::Arc};
 
 use magistr_workspace::{
-    contracts::WorkspaceError,
+    contracts::{ErrorKind, WorkspaceError},
+    follow_up_sync::FollowUpSyncInput,
+    response::ResponseAdapter,
     service::{IndexBuildTask, WorkspaceService, WorkspaceSession},
 };
 use rmcp::{
@@ -113,25 +115,58 @@ impl ServerHandler for WorkspaceMcpService {
         Ok(GetTaskResult::new(tasks::detailed(&task)))
     }
 
-    /// The retained `tasks/list`: the one derived task, or none.
+    /// The retained `tasks/list` and internal `magistr/followUpSync`.
     async fn on_custom_request(
         &self,
         request: CustomRequest,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
-        if request.method == "tasks/list" {
-            let tasks: Vec<_> = self
-                .service
-                .index_task()
-                .iter()
-                .map(tasks::listing)
-                .collect();
-            return Ok(CustomResult::new(json!({ "tasks": tasks })));
+        match request.method.as_str() {
+            "tasks/list" => {
+                let tasks: Vec<_> = self
+                    .service
+                    .index_task()
+                    .iter()
+                    .map(tasks::listing)
+                    .collect();
+                Ok(CustomResult::new(json!({ "tasks": tasks })))
+            }
+            "magistr/followUpSync" => {
+                let params = request.params.ok_or_else(|| {
+                    ErrorData::invalid_params("Missing follow-up sync payload", None)
+                })?;
+                let mut input: FollowUpSyncInput = serde_json::from_value(params)
+                    .map_err(|err| ErrorData::invalid_params(err.to_string(), None))?;
+                if input.session_id.trim().is_empty() {
+                    let meta_session = ResponseAdapter::session_meta(Some(&context.meta));
+                    input.session_id = if meta_session.is_empty() {
+                        self.session.id().to_owned()
+                    } else {
+                        meta_session
+                    };
+                }
+                let out = self
+                    .service
+                    .observe_follow_ups(&input)
+                    .await
+                    .map_err(|err| {
+                        let data = Some(json!({ "code": err.kind.code() }));
+                        match err.kind {
+                            ErrorKind::PatternInvalid | ErrorKind::PathOutsideWorkspace => {
+                                ErrorData::invalid_params(err.message, data)
+                            }
+                            _ => ErrorData::internal_error(err.message, data),
+                        }
+                    })?;
+                let value = serde_json::to_value(out)
+                    .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+                Ok(CustomResult::new(value))
+            }
+            _ => Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                request.method,
+                None,
+            )),
         }
-        Err(ErrorData::new(
-            ErrorCode::METHOD_NOT_FOUND,
-            request.method,
-            None,
-        ))
     }
 }

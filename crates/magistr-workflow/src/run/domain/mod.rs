@@ -4,6 +4,7 @@ pub mod check_result;
 pub mod check_result_settlement;
 pub mod check_result_stage;
 pub(crate) mod execution_identity;
+pub mod follow_up;
 pub mod goal;
 pub mod progress;
 pub mod step;

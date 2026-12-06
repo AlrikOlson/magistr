@@ -8,10 +8,10 @@ use rmcp::{
     ClientHandler, ErrorData, Peer,
     model::{
         CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotificationParam,
-        ClientCapabilities, ClientConfig, ClientRequest, ElicitRequestParams, ElicitResult,
-        LoggingMessageNotificationParam, ProgressNotificationParam, ProtocolVersion,
-        RequestMetaObject, ResourceUpdatedNotificationParam, ServerResult,
-        TaskStatusNotificationParams,
+        ClientCapabilities, ClientConfig, ClientRequest, CustomRequest, CustomResult,
+        ElicitRequestParams, ElicitResult, LoggingMessageNotificationParam,
+        ProgressNotificationParam, ProtocolVersion, RequestMetaObject,
+        ResourceUpdatedNotificationParam, ServerResult, TaskStatusNotificationParams,
     },
     service::{NotificationContext, PeerRequestOptions, RequestContext, RoleClient, RoleServer},
 };
@@ -142,6 +142,48 @@ pub(super) async fn call(
         _ => Err(ErrorData::internal_error(
             "Unexpected native operation response",
             None,
+        )),
+    }
+}
+
+pub(super) async fn custom_request(
+    peer: &Peer<RoleClient>,
+    method: &str,
+    params: Option<Value>,
+    meta: RequestMetaObject,
+    cancel: CancellationToken,
+) -> Result<CustomResult, rmcp::service::ServiceError> {
+    if cancel.is_cancelled() {
+        return Err(rmcp::service::ServiceError::McpError(
+            ErrorData::internal_error("Cancelled before dispatch; no operation was started.", None),
+        ));
+    }
+    let request = ClientRequest::CustomRequest(CustomRequest::new(method, params));
+    let handle = peer
+        .send_cancellable_request(request, PeerRequestOptions::no_options().with_meta(meta))
+        .await?;
+    let request_id = handle.id.clone();
+    let response = handle.await_response();
+    tokio::pin!(response);
+    let result = tokio::select! {
+        result = &mut response => result?,
+        _ = cancel.cancelled() => {
+            peer.notify_cancelled(CancelledNotificationParam::new(Some(request_id), Some("Client cancelled the operation".into()))).await?;
+            match tokio::time::timeout(Duration::from_secs(10), &mut response).await {
+                Ok(result) => result?,
+                Err(_) => return Err(rmcp::service::ServiceError::McpError(
+                    ErrorData::internal_error(
+                        "Cancellation sent; operation outcome is unknown. Read its current state before retrying.",
+                        None,
+                    ),
+                )),
+            }
+        }
+    };
+    match result {
+        ServerResult::CustomResult(result) => Ok(result),
+        _ => Err(rmcp::service::ServiceError::McpError(
+            ErrorData::internal_error("Unexpected custom request response", None),
         )),
     }
 }

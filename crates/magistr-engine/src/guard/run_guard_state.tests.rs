@@ -46,6 +46,8 @@ fn step(id: &str, checks: usize) -> Step {
         progress: Vec::new(),
         waiting_reason: None,
         decision_thread: None,
+        owner_session_id: None,
+        follow_ups: Vec::new(),
     }
 }
 

@@ -21,6 +21,7 @@ pub mod execution;
 #[cfg(feature = "sandbox")]
 pub mod extensions;
 pub mod file_content;
+pub mod follow_up_sync;
 pub mod index;
 pub mod indexer;
 pub mod jail;

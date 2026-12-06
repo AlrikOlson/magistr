@@ -1,5 +1,5 @@
 //! End-to-end smoke test for the UnifiedService: all four families register
-//! together and expose the full 56-tool surface (decision 13, run 14, plan 17,
+//! together and expose the full 57-tool surface (decision 13, run 15, plan 17,
 //! tracker 2, request 10 — all canonical).
 
 use std::collections::BTreeSet;
@@ -24,13 +24,13 @@ fn build_unified() -> UnifiedService {
 }
 
 #[test]
-fn lists_56_canonical_tools_across_four_families() {
+fn lists_57_canonical_tools_across_four_families() {
     let svc = build_unified();
     let tools = svc.list_tools_view();
     assert_eq!(
         tools.len(),
-        56,
-        "expected 13 decision_* + 14 run (run_*, approval_*, step verbs) + 17 plan_* + 2 tracker_* + 10 request_*, got {}",
+        57,
+        "expected 13 decision_* + 15 run (run_*, approval_*, step verbs) + 17 plan_* + 2 tracker_* + 10 request_*, got {}",
         tools.len()
     );
 
@@ -39,8 +39,8 @@ fn lists_56_canonical_tools_across_four_families() {
     assert_eq!(count("decision_"), 13, "13 decision_* tools");
     assert_eq!(
         count("run_"),
-        7,
-        "7 run_* tools (including check compaction)"
+        8,
+        "8 run_* tools (including check compaction and follow-ups)"
     );
     assert_eq!(count("approval_"), 2, "2 approval_* tools");
     for verb in magistr_workflow::run::mcp::STEP_VERBS {
@@ -570,8 +570,8 @@ fn default_selection_is_byte_identical_to_no_selection() {
         tools_list_bytes(&explicit),
         "an all-families selection must serialize identically to no selection at all"
     );
-    assert_eq!(plain.list_tools_view().len(), 56);
-    assert_eq!(explicit.list_tools_view().len(), 56);
+    assert_eq!(plain.list_tools_view().len(), 57);
+    assert_eq!(explicit.list_tools_view().len(), 57);
 }
 
 /// A narrowed deployment serves exactly its families — nothing leaks through.

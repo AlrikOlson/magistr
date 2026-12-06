@@ -3,7 +3,10 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, limits::Limit, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, limits::Limit,
+    params,
+};
 
 use crate::diagnostics::now_unix_ms;
 use crate::journal::JournalMode;
@@ -111,10 +114,91 @@ impl ReadRecordStore {
         Ok(())
     }
 
+    /// Return the highest recorded row sequence across the store, or `0` when empty.
+    pub fn latest_seq(&self) -> Result<u64, ReadRecordError> {
+        let db = self.connection()?;
+        let seq: i64 = db.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM session_reads",
+            [],
+            |row| row.get(0),
+        )?;
+        u64::try_from(seq)
+            .map_err(|_| ReadRecordError::InvalidRange("stored seq cannot be negative".to_owned()))
+    }
+
     /// Check whether each requested file range is covered by prior reads in `session_id`.
     pub fn query(
         &self,
         session_id: &str,
+        ranges: &[ReadQueryRange],
+    ) -> Result<Vec<ReadQueryMatch>, ReadRecordError> {
+        self.query_with_min_seq(session_id, None, ranges)
+    }
+
+    /// Check whether each requested file range is covered by reads in `session_id`
+    /// recorded strictly after `min_seq`.
+    pub fn query_after_seq(
+        &self,
+        session_id: &str,
+        min_seq: u64,
+        ranges: &[ReadQueryRange],
+    ) -> Result<Vec<ReadQueryMatch>, ReadRecordError> {
+        let min_seq = i64::try_from(min_seq).map_err(|_| {
+            ReadRecordError::InvalidRange("min_seq exceeds SQLite integer range".to_owned())
+        })?;
+        self.query_with_min_seq(session_id, Some(min_seq), ranges)
+    }
+
+    /// Return `(content_hash, recorded_at_ms)` when `session_id` read any range of
+    /// `file` strictly after `min_seq` and matching `expected_hash` (if provided).
+    pub fn has_read_file_after_seq(
+        &self,
+        session_id: &str,
+        min_seq: u64,
+        file: &str,
+        expected_hash: Option<&str>,
+    ) -> Result<Option<(String, u64)>, ReadRecordError> {
+        if session_id.trim().is_empty() {
+            return Err(ReadRecordError::InvalidRange(
+                "session id cannot be empty".to_owned(),
+            ));
+        }
+        let min_seq = i64::try_from(min_seq).map_err(|_| {
+            ReadRecordError::InvalidRange("min_seq exceeds SQLite integer range".to_owned())
+        })?;
+        let normalized = normalize_path(file);
+        if normalized.trim().is_empty() {
+            return Err(ReadRecordError::InvalidRange(
+                "file path cannot be empty".to_owned(),
+            ));
+        }
+        let db = self.connection()?;
+        let row: Option<(String, i64)> = db
+            .query_row(
+                "SELECT content_hash, recorded_at_ms \
+                 FROM session_reads \
+                 WHERE session_id = ?1 AND file = ?2 AND seq > ?3 \
+                 ORDER BY seq DESC LIMIT 1",
+                params![session_id, normalized, min_seq],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((content_hash, recorded_at_ms_raw)) = row else {
+            return Ok(None);
+        };
+        if expected_hash.is_some_and(|expected| content_hash != expected) {
+            return Ok(None);
+        }
+        let recorded_at_ms = u64::try_from(recorded_at_ms_raw).map_err(|_| {
+            ReadRecordError::InvalidRange("stored recorded_at_ms is negative".to_owned())
+        })?;
+        Ok(Some((content_hash, recorded_at_ms)))
+    }
+
+    fn query_with_min_seq(
+        &self,
+        session_id: &str,
+        min_seq: Option<i64>,
         ranges: &[ReadQueryRange],
     ) -> Result<Vec<ReadQueryMatch>, ReadRecordError> {
         if session_id.trim().is_empty() {
@@ -139,7 +223,7 @@ impl ReadRecordStore {
         {
             let db = self.connection()?;
             for file in distinct_files {
-                let hashes = load_file_hashes(&db, session_id, &file)?;
+                let hashes = load_file_hashes(&db, session_id, &file, min_seq)?;
                 by_file.insert(file, hashes);
             }
         }
@@ -309,14 +393,26 @@ fn load_file_hashes(
     db: &Connection,
     session_id: &str,
     file: &str,
+    min_seq: Option<i64>,
 ) -> Result<HashIntervals, ReadRecordError> {
-    let mut statement = db.prepare_cached(
-        "SELECT start_line, end_line, content_hash, recorded_at_ms \
-         FROM session_reads \
-         WHERE session_id = ?1 AND file = ?2 \
-         ORDER BY seq DESC",
-    )?;
-    let mut rows = statement.query(params![session_id, file])?;
+    let mut statement = match min_seq {
+        Some(_) => db.prepare_cached(
+            "SELECT start_line, end_line, content_hash, recorded_at_ms \
+             FROM session_reads \
+             WHERE session_id = ?1 AND file = ?2 AND seq > ?3 \
+             ORDER BY seq DESC",
+        )?,
+        None => db.prepare_cached(
+            "SELECT start_line, end_line, content_hash, recorded_at_ms \
+             FROM session_reads \
+             WHERE session_id = ?1 AND file = ?2 \
+             ORDER BY seq DESC",
+        )?,
+    };
+    let mut rows = match min_seq {
+        Some(min_seq) => statement.query(params![session_id, file, min_seq])?,
+        None => statement.query(params![session_id, file])?,
+    };
     let mut by_hash: HashIntervals = Vec::new();
     let mut hash_index: HashMap<String, usize> = HashMap::new();
     while let Some(row) = rows.next()? {

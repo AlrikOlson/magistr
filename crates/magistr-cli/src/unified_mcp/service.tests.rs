@@ -387,6 +387,8 @@ impl TestHarness {
             workflow: workflow_client.peer().clone(),
             workspace: workspace_client.peer().clone(),
             catalog: Arc::new(tokio::sync::RwLock::new(catalog.clone())),
+            session_id: "test-unified-session".to_owned(),
+            follow_up_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             access: super::super::Access::Full,
             forward,
             info,

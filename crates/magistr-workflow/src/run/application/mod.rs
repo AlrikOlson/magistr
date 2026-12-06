@@ -1,6 +1,7 @@
 //! Typed execution use cases shared by native clients and MCP adapters.
 
 mod accepted_check_result;
+mod apply_follow_up_sync;
 mod approval_opening;
 mod approval_request;
 mod approval_resolution;
@@ -17,12 +18,22 @@ mod commands;
 mod completion;
 mod completion_evidence;
 mod completion_refusal;
+mod dismissed_follow_up_result;
 mod evidence_port;
+mod follow_up_commands;
+mod follow_up_port;
+mod follow_up_probe_snapshot;
+mod follow_up_sync_summary;
 mod goal_set;
+mod handoff_follow_up_result;
+mod incoming_follow_up;
 mod observation_drift;
+mod open_follow_up_blocker;
+mod open_follow_up_probe;
 mod outstanding_check;
 mod plan_change;
 mod plan_snapshot;
+mod read_cleared_file;
 mod recovered_failure;
 mod run_error;
 mod run_report;
@@ -32,8 +43,10 @@ mod source_observation;
 mod source_witness;
 mod status;
 mod step_admission;
+mod step_follow_ups_view;
 
 pub use accepted_check_result::AcceptedCheckResult;
+pub use apply_follow_up_sync::ApplyFollowUpSync;
 pub use approval_request::ApprovalRequest;
 pub use check_admission::CheckAdmission;
 pub use check_execution::CheckExecution;
@@ -52,12 +65,21 @@ pub use check_contract::CheckContract;
 pub use check_settlement::CheckSettlement;
 pub use completion_evidence::CompletionEvidence;
 pub use completion_refusal::CompletionRefusal;
+pub use dismissed_follow_up_result::DismissedFollowUpResult;
 pub use evidence_port::EvidencePort;
+pub use follow_up_port::FollowUpPort;
+pub use follow_up_probe_snapshot::FollowUpProbeSnapshot;
+pub use follow_up_sync_summary::FollowUpSyncSummary;
 pub use goal_set::GoalSet;
+pub use handoff_follow_up_result::HandoffFollowUpResult;
+pub use incoming_follow_up::IncomingFollowUp;
 pub use observation_drift::ObservationDrift;
+pub use open_follow_up_blocker::OpenFollowUpBlocker;
+pub use open_follow_up_probe::OpenFollowUpProbe;
 pub use outstanding_check::OutstandingCheck;
 pub use plan_change::PlanChange;
 pub use plan_snapshot::PlanSnapshot;
+pub use read_cleared_file::ReadClearedFile;
 pub use recovered_failure::RecoveredFailure;
 pub use run_error::RunError;
 pub use run_report::RunReport;
@@ -67,11 +89,14 @@ pub use source_observation::SourceObservation;
 pub use source_witness::SourceWitness;
 pub use status::RunStatus;
 pub use step_admission::StepAdmission;
+pub use step_follow_ups_view::StepFollowUpsView;
 mod execution_binding;
 pub use execution_binding::ExecutionBinding;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::decision::application::DecisionUseCases;
 
 use super::engine::RunEngine;
 
@@ -82,6 +107,8 @@ use super::engine::RunEngine;
 pub struct RunUseCases {
     engine: Arc<Mutex<RunEngine>>,
     evidence: Option<Arc<dyn EvidencePort>>,
+    decision: Option<DecisionUseCases>,
+    follow_ups: Option<Arc<dyn FollowUpPort>>,
     witnesses: Arc<Mutex<BTreeMap<String, Arc<dyn SourceWitness>>>>,
 }
 
@@ -90,6 +117,8 @@ impl RunUseCases {
         Self {
             engine,
             evidence: None,
+            decision: None,
+            follow_ups: None,
             witnesses: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
@@ -99,6 +128,20 @@ impl RunUseCases {
     #[must_use]
     pub fn with_evidence(mut self, port: Arc<dyn EvidencePort>) -> Self {
         self.evidence = Some(port);
+        self
+    }
+
+    /// Compose the decision log capability so follow-up dismissals record their reasons.
+    #[must_use]
+    pub fn with_decision(mut self, decision: DecisionUseCases) -> Self {
+        self.decision = Some(decision);
+        self
+    }
+
+    /// Compose the host's follow-up observer so completion checks sync live reads and edits.
+    #[must_use]
+    pub fn with_follow_ups(mut self, port: Arc<dyn FollowUpPort>) -> Self {
+        self.follow_ups = Some(port);
         self
     }
 

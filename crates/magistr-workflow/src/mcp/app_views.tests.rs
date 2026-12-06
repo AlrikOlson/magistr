@@ -187,6 +187,8 @@ fn sample_completed_step(
         progress,
         waiting_reason: None,
         decision_thread: None,
+        owner_session_id: None,
+        follow_ups: Vec::new(),
     }
 }
 
@@ -1545,7 +1547,7 @@ async fn assert_apps_unified_tools(
             );
         })
         .count();
-    assert_eq!(unchanged_count, 52);
+    assert_eq!(unchanged_count, 53);
 }
 
 async fn assert_apps_ui_resources(
@@ -1705,7 +1707,7 @@ async fn assert_receipt_immutable_across_later_step(
 #[tokio::test]
 async fn unified_service_tools_list_and_resources_wire_parity() {
     let direct_tools = build_unified().list_tools_view();
-    assert_eq!(direct_tools.len(), 56, "expected 56 UnifiedService tools");
+    assert_eq!(direct_tools.len(), 57, "expected 57 UnifiedService tools");
     let direct_tools_json = serde_json::to_string(&direct_tools).expect("serialize direct tools");
     assert!(
         !direct_tools_json.contains(AppViews::ANTIGRAVITY_META_KEY),

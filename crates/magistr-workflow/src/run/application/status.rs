@@ -3,6 +3,7 @@ use serde::Serialize;
 use crate::run::domain::{
     artifact::ArtifactType,
     check::CheckType,
+    follow_up::{FollowUpDisposition, FollowUpStatus},
     goal::Goal,
     progress::Progress,
     step::{Step, StepStatus, StepType},
@@ -24,6 +25,8 @@ pub struct RunStatus {
     checks: Vec<CheckRef>,
     artifacts: Vec<ArtifactRef>,
     decision_refs: Vec<DecisionRef>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    follow_ups: Vec<serde_json::Value>,
 }
 
 impl RunStatus {
@@ -85,6 +88,7 @@ impl RunStatus {
                 })
                 .collect(),
             decision_refs: snapshot.steps.iter().flat_map(decision_refs).collect(),
+            follow_ups: serialized_follow_ups(&snapshot.steps),
         }
     }
 }
@@ -110,10 +114,27 @@ struct StepSummary {
     progress_count: usize,
     checks_count: usize,
     artifacts_count: usize,
+    follow_ups_count: usize,
+    open_blocking_follow_ups: usize,
+    open_shown_follow_ups: usize,
 }
 
 impl From<&Step> for StepSummary {
     fn from(step: &Step) -> Self {
+        let open_blocking_follow_ups = step
+            .follow_ups
+            .iter()
+            .filter(|f| {
+                f.status == FollowUpStatus::Open && f.disposition == FollowUpDisposition::Blocking
+            })
+            .count();
+        let open_shown_follow_ups = step
+            .follow_ups
+            .iter()
+            .filter(|f| {
+                f.status == FollowUpStatus::Open && f.disposition == FollowUpDisposition::Shown
+            })
+            .count();
         Self {
             id: step.id.clone(),
             title: step.title.clone(),
@@ -123,6 +144,9 @@ impl From<&Step> for StepSummary {
             progress_count: step.progress.len(),
             checks_count: step.checks.len(),
             artifacts_count: step.artifacts.len(),
+            follow_ups_count: step.follow_ups.len(),
+            open_blocking_follow_ups,
+            open_shown_follow_ups,
         }
     }
 }
@@ -185,4 +209,22 @@ fn decision_refs(step: &Step) -> Vec<DecisionRef> {
         }
     }
     refs
+}
+
+fn serialized_follow_ups(steps: &[Step]) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for step in steps {
+        for item in &step.follow_ups {
+            if let Ok(mut value) = serde_json::to_value(item)
+                && let Some(obj) = value.as_object_mut()
+            {
+                obj.insert(
+                    "step_id".to_owned(),
+                    serde_json::Value::String(step.id.clone()),
+                );
+                out.push(value);
+            }
+        }
+    }
+    out
 }

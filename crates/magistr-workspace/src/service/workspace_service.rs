@@ -30,6 +30,7 @@ use crate::{
     diagnostics::{JournalRow, TraceRecorder},
     execution::{ProcessExecutor, RunInput, RunRow, WorkspaceRun},
     file_content::FileContent,
+    follow_up_sync::{FollowUpSyncInput, FollowUpSyncOutput, observe as follow_up_observe},
     index::{
         IndexOptions, WorkspaceIndex,
         watch::{NetworkDetection, WatchMode},
@@ -763,6 +764,114 @@ impl WorkspaceService {
         self.reads
             .query(session_id, ranges)
             .map_err(crate::read_record::workspace_error)
+    }
+
+    /// Return the highest sequence recorded in the workspace read ledger, or `0` if empty.
+    pub fn latest_read_seq(&self) -> Result<u64, WorkspaceError> {
+        self.reads
+            .latest_seq()
+            .map_err(crate::read_record::workspace_error)
+    }
+
+    /// Check whether requested file line ranges are covered by reads in `session`
+    /// recorded strictly after `min_seq`.
+    pub fn query_reads_after_seq(
+        &self,
+        session: &WorkspaceSession,
+        min_seq: u64,
+        ranges: &[ReadQueryRange],
+    ) -> Result<Vec<ReadQueryMatch>, WorkspaceError> {
+        session.validate(&self.root, self.generation())?;
+        self.reads
+            .query_after_seq(session.id(), min_seq, ranges)
+            .map_err(crate::read_record::workspace_error)
+    }
+
+    /// Return `(content_hash, recorded_at_ms)` if `session_id` read any range of
+    /// `file` strictly after `min_seq` and matching `expected_hash` (if provided).
+    pub fn has_read_file_after_seq(
+        &self,
+        session_id: &str,
+        min_seq: u64,
+        file: &str,
+        expected_hash: Option<&str>,
+    ) -> Result<Option<(String, u64)>, WorkspaceError> {
+        self.reads
+            .has_read_file_after_seq(session_id, min_seq, file, expected_hash)
+            .map_err(crate::read_record::workspace_error)
+    }
+
+    /// Observe workspace mutations, session-isolated affected candidates, and
+    /// post-watermark read clearances for workflow step follow-ups.
+    pub async fn observe_follow_ups(
+        &self,
+        input: &FollowUpSyncInput,
+    ) -> Result<FollowUpSyncOutput, WorkspaceError> {
+        if let Some(previous) = input.previous_snapshot.as_ref() {
+            ensure_workspace_snapshot(previous, &self.identity())?;
+        }
+        let latest_read_seq = self
+            .reads
+            .latest_seq()
+            .map_err(crate::read_record::workspace_error)?;
+        let current_snapshot = self
+            .source_snapshot(SelectionPolicy::default())
+            .map_err(map_snapshot_error)?;
+        let _ = self.retain_snapshot(&current_snapshot);
+
+        let (latest_journal_seq, journal_entries) = {
+            let journal = self.journal.lock().await;
+            follow_up_observe::collect_journal_since(&journal, input.since_journal_seq)?
+        };
+        let edited_files = if input.initialize_only {
+            Vec::new()
+        } else {
+            follow_up_observe::collect_own_edited_files(&journal_entries, &input.session_id)
+        };
+        let (candidates, notes) = if !input.initialize_only
+            && let Some(previous) = input.previous_snapshot.as_ref()
+        {
+            let effective_before = follow_up_observe::compute_effective_before(
+                previous,
+                &current_snapshot,
+                &journal_entries,
+                &input.session_id,
+            );
+            if effective_before.manifest != current_snapshot.manifest {
+                let report = self
+                    .affected_candidates(&effective_before, &current_snapshot)
+                    .await?;
+                follow_up_observe::map_candidates_and_notes(
+                    report,
+                    &current_snapshot,
+                    latest_read_seq,
+                    crate::diagnostics::now_unix_ms(),
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let follow_up_observe::ProbeEvaluation {
+            probed_current_hashes,
+            read_cleared,
+        } = follow_up_observe::evaluate_open_probes(
+            &self.reads,
+            &input.session_id,
+            &input.open_probes,
+            &current_snapshot,
+        )?;
+        Ok(FollowUpSyncOutput {
+            current_snapshot,
+            latest_journal_seq,
+            latest_read_seq,
+            edited_files,
+            read_cleared,
+            probed_current_hashes,
+            candidates,
+            notes,
+        })
     }
 
     /// Return current retention and occupancy statistics for the workspace read record.

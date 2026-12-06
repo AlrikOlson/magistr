@@ -5,6 +5,7 @@ mod catalog;
 mod check;
 mod client;
 mod composition;
+mod follow_ups;
 mod service;
 
 pub use check::check_connection;

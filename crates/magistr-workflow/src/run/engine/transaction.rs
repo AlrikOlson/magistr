@@ -13,6 +13,8 @@ impl RunEngine {
         state.next_progress_id = self.next_progress_id;
         state.selection_revision = self.selection_revision;
         state.saved_cycles = self.saved_cycles.clone();
+        state.follow_up_cursors = self.follow_up_cursors.clone();
+        state.latest_read_seq = self.latest_read_seq;
         state
     }
 
@@ -23,6 +25,8 @@ impl RunEngine {
         self.next_progress_id = state.next_progress_id;
         self.selection_revision = state.selection_revision;
         self.saved_cycles = state.saved_cycles;
+        self.follow_up_cursors = state.follow_up_cursors;
+        self.latest_read_seq = state.latest_read_seq;
         self.observation.record(Ok(Observed { value: (), source }));
     }
 

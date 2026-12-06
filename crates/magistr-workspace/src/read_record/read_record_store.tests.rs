@@ -521,3 +521,57 @@ fn bundled_sqlite_carries_wal_reset_fix_and_honors_journal_mode() {
         "truncate"
     );
 }
+
+#[test]
+fn watermark_seq_rejects_pre_watermark_reads_even_within_same_millisecond() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open_store(&dir, 100);
+    assert_eq!(store.latest_seq().expect("empty latest seq"), 0);
+
+    store
+        .record("sess-1", &[entry("src/a.rs", 1, 20, "hash-a1")])
+        .expect("pre-edit read");
+    let watermark = store.latest_seq().expect("watermark after first read");
+    assert!(watermark >= 1);
+
+    let blocked_ranges = store
+        .query_after_seq("sess-1", watermark, &[query_range("src/a.rs", 1, 20)])
+        .expect("query after seq before re-read");
+    assert!(!blocked_ranges[0].read);
+    assert_eq!(
+        store
+            .has_read_file_after_seq("sess-1", watermark, "src/a.rs", Some("hash-a1"))
+            .expect("has_read before re-read"),
+        None
+    );
+
+    store
+        .record("sess-1", &[entry("./src\\a.rs", 1, 20, "hash-a1")])
+        .expect("post-watermark read in same millisecond");
+    assert!(store.latest_seq().expect("latest seq bumped") > watermark);
+
+    let cleared_ranges = store
+        .query_after_seq("sess-1", watermark, &[query_range("src/a.rs", 1, 20)])
+        .expect("query after seq after re-read");
+    assert!(cleared_ranges[0].read);
+    assert_eq!(cleared_ranges[0].content_hash.as_deref(), Some("hash-a1"));
+
+    let cleared = store
+        .has_read_file_after_seq("sess-1", watermark, "src/a.rs", Some("hash-a1"))
+        .expect("has_read after re-read")
+        .expect("expected read clearance");
+    assert_eq!(cleared.0, "hash-a1");
+
+    assert_eq!(
+        store
+            .has_read_file_after_seq("sess-1", watermark, "src/a.rs", Some("hash-other"))
+            .expect("mismatched hash check"),
+        None
+    );
+    assert_eq!(
+        store
+            .has_read_file_after_seq("sess-2", watermark, "src/a.rs", Some("hash-a1"))
+            .expect("other session isolation"),
+        None
+    );
+}

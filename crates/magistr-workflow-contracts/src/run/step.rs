@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::artifact::Artifact;
 use super::check::Check;
 use super::progress::Progress;
+use super::step_follow_up::StepFollowUp;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +51,10 @@ pub struct Step {
     pub waiting_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision_thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<StepFollowUp>,
 }
 
 #[cfg(test)]

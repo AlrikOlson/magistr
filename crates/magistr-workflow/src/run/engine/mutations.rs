@@ -95,8 +95,19 @@ impl RunEngine {
     }
 
     pub fn start_step(&mut self, step_id: &str) -> Result<Observed<Step>, RunError> {
+        self.start_step_for_session(step_id, None)
+    }
+
+    pub fn start_step_for_session(
+        &mut self,
+        step_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<Observed<Step>, RunError> {
         let result = self.mutate(&[step_id], |state| {
-            state.start_step(step_id).cloned().map_err(Into::into)
+            state
+                .start_step_for_session(step_id, session_id)
+                .cloned()
+                .map_err(Into::into)
         })?;
         self.broadcast(BroadcastFrame::StepStarted {
             step_id: step_id.into(),
@@ -281,6 +292,8 @@ impl PersistedState {
                     steps,
                     next_progress_id: self.next_progress_id,
                     execution: self.execution.clone(),
+                    follow_up_cursors: std::mem::take(&mut self.follow_up_cursors),
+                    latest_read_seq: std::mem::take(&mut self.latest_read_seq),
                 });
             }
             self.advance_selection();
@@ -293,10 +306,14 @@ impl PersistedState {
                 self.steps = saved.steps;
                 self.next_progress_id = saved.next_progress_id;
                 self.execution = saved.execution;
+                self.follow_up_cursors = saved.follow_up_cursors;
+                self.latest_read_seq = saved.latest_read_seq;
                 return cleared;
             } else {
                 self.next_progress_id = 1;
                 self.execution = ExecutionIdentity::fresh();
+                self.follow_up_cursors.clear();
+                self.latest_read_seq = 0;
             }
         }
         let prior_finished = matches!(
@@ -311,9 +328,13 @@ impl PersistedState {
                 steps: std::mem::take(&mut self.steps),
                 next_progress_id: self.next_progress_id,
                 execution: self.execution.clone(),
+                follow_up_cursors: std::mem::take(&mut self.follow_up_cursors),
+                latest_read_seq: std::mem::take(&mut self.latest_read_seq),
             });
             self.next_progress_id = 1;
             self.execution = ExecutionIdentity::fresh();
+            self.follow_up_cursors.clear();
+            self.latest_read_seq = 0;
         }
         let created_at = self
             .goal
@@ -369,6 +390,8 @@ impl PersistedState {
             progress: Vec::new(),
             waiting_reason: None,
             decision_thread,
+            owner_session_id: None,
+            follow_ups: Vec::new(),
         });
         Ok(())
     }
@@ -381,6 +404,7 @@ impl PersistedState {
                 "cannot remove step '{step_id}' with status {status:?}"
             ));
         }
+        self.ensure_removable_follow_ups(step_id, idx)?;
         self.steps.remove(idx);
         self.execution.remove_step(step_id);
         Ok(())
@@ -398,7 +422,11 @@ impl PersistedState {
         Ok(())
     }
 
-    pub fn start_step(&mut self, step_id: &str) -> Result<&Step, String> {
+    pub fn start_step_for_session(
+        &mut self,
+        step_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<&Step, String> {
         if let Some(active) = self.steps.iter().find(|t| t.status == StepStatus::Active) {
             return Err(format!(
                 "step '{}' is already active — complete or block it first",
@@ -416,6 +444,11 @@ impl PersistedState {
         step.status = StepStatus::Active;
         step.started_at = Some(Utc::now().to_rfc3339());
         step.waiting_reason = None;
+        if step.owner_session_id.is_none()
+            && let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty())
+        {
+            step.owner_session_id = Some(sid.to_owned());
+        }
         Ok(&self.steps[idx])
     }
 
@@ -628,14 +661,14 @@ impl PersistedState {
         .with_failures(recovered_failures, outstanding_failures)
     }
 
-    fn step_index(&self, step_id: &str) -> Result<usize, String> {
+    pub(super) fn step_index(&self, step_id: &str) -> Result<usize, String> {
         self.steps
             .iter()
             .position(|t| t.id == step_id)
             .ok_or_else(|| format!("step '{step_id}' not found"))
     }
 
-    fn resolve_step_id(&self, explicit: Option<&str>) -> Result<String, String> {
+    pub(super) fn resolve_step_id(&self, explicit: Option<&str>) -> Result<String, String> {
         if let Some(id) = explicit {
             return Ok(id.to_string());
         }

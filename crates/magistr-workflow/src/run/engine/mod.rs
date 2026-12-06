@@ -2,8 +2,11 @@ mod admission;
 #[cfg(test)]
 #[path = "durability.tests.rs"]
 mod durability_tests;
+mod follow_ups;
 mod mutations;
 mod transaction;
+
+use std::collections::BTreeMap;
 
 use crate::cloud::client::CloudClient;
 use crate::run::broadcast::{BroadcastFrame, Broadcaster};
@@ -11,6 +14,7 @@ use crate::run::check_result_ledger::CheckResultLedger;
 use crate::run::domain::execution_identity::ExecutionIdentity;
 use crate::run::domain::goal::Goal;
 use crate::run::domain::step::{Step, StepStatus};
+use crate::run::follow_up_cursor::FollowUpCursor;
 use crate::run::persistence::Persistence;
 use crate::run::saved_cycle::SavedCycle;
 use magistr_workflow_contracts::{Observed, ReadError, ReadSource, RunData};
@@ -24,6 +28,8 @@ pub struct RunEngine {
     next_progress_id: u32,
     saved_cycles: Vec<SavedCycle>,
     selection_revision: u64,
+    pub(crate) follow_up_cursors: BTreeMap<String, FollowUpCursor>,
+    pub(crate) latest_read_seq: u64,
     persistence: Option<Persistence>,
     /// Source of the last acknowledged save or adopted read. Observations
     /// validate the selected file independently of this writer's memory.
@@ -57,6 +63,8 @@ impl RunEngine {
             next_progress_id: 1,
             saved_cycles: Vec::new(),
             selection_revision: 0,
+            follow_up_cursors: BTreeMap::new(),
+            latest_read_seq: 0,
             persistence: None,
             observation: magistr_workflow_contracts::ReadState::Current(Observed {
                 value: (),

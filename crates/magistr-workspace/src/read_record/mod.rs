@@ -10,7 +10,7 @@ mod read_record_stats;
 mod read_record_store;
 mod recorded_read;
 
-pub(crate) use intervals::{from_read_response, from_search_response};
+pub(crate) use intervals::{from_read_response, from_search_response, normalize_path};
 pub use read_query_match::ReadQueryMatch;
 pub use read_query_range::ReadQueryRange;
 pub use read_record_error::ReadRecordError;

@@ -1,6 +1,9 @@
 //! Public transport composition. Each native bridge keeps its own owner admission
 //! and reconnects only on the next request, never by replaying an in-flight effect.
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use color_eyre::eyre;
 use magistr_workflow::mcp::AppViews;
@@ -10,17 +13,19 @@ use rmcp::{
         CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ContentBlock,
         GetTaskParams, GetTaskResult, Implementation, ListResourceTemplatesResult,
         ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
-        ReadResourceRequestParams, ReadResourceResponse, ServerConfig, UpdateTaskParams,
+        ReadResourceRequestParams, ReadResourceResponse, RequestMetaObject, ServerConfig,
+        UpdateTaskParams,
     },
     service::{RequestContext, RoleClient, RoleServer, RunningService},
 };
 use serde_json::Value;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use super::{
-    catalog::{Catalog, Owner},
+    catalog::{Catalog, Operation, Owner},
     client::{self, ForwardClient},
-    composition,
+    composition, follow_ups,
 };
 
 #[derive(Clone)]
@@ -28,9 +33,11 @@ pub(super) struct Service {
     pub workflow: Peer<RoleClient>,
     pub workspace: Peer<RoleClient>,
     pub catalog: Arc<tokio::sync::RwLock<Catalog>>,
-    access: super::Access,
-    forward: ForwardClient,
-    info: ServerConfig,
+    pub session_id: String,
+    pub follow_up_sync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(super) access: super::Access,
+    pub(super) forward: ForwardClient,
+    pub(super) info: ServerConfig,
 }
 
 struct NativeConnection {
@@ -83,16 +90,21 @@ pub async fn run_stdio_server(
     let forward = ForwardClient::default();
     let workflow =
         NativeConnection::open(root.clone(), Owner::Workflow, forward.clone(), Vec::new()).await?;
-    let workspace =
-        match NativeConnection::open(root, Owner::Workspace, forward.clone(), flags.to_vec()).await
-        {
-            Ok(connection) => connection,
-            Err(error) => {
-                workflow.close().await?;
-                return Err(error);
-            }
-        };
-    let result = serve(&workflow, &workspace, forward, access).await;
+    let workspace = match NativeConnection::open(
+        root.clone(),
+        Owner::Workspace,
+        forward.clone(),
+        flags.to_vec(),
+    )
+    .await
+    {
+        Ok(connection) => connection,
+        Err(error) => {
+            workflow.close().await?;
+            return Err(error);
+        }
+    };
+    let result = serve(&root, &workflow, &workspace, forward, access).await;
     // Both owners must be settled even if either shutdown reports an error.
     let (workflow_closed, workspace_closed) = tokio::join!(workflow.close(), workspace.close());
     result?;
@@ -101,11 +113,22 @@ pub async fn run_stdio_server(
 }
 
 async fn serve(
+    root: &Path,
     workflow: &NativeConnection,
     workspace: &NativeConnection,
     forward: ForwardClient,
     access: super::Access,
 ) -> eyre::Result<()> {
+    let inputs = crate::config::inputs::ProjectInputs::from_env(root);
+    let session_id = match inputs
+        .workspace_session_id()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(named) => named.to_owned(),
+        None => magistr_workspace::service::mint_session_identity("mcp")
+            .map_err(|error| eyre::eyre!("{error}"))?,
+    };
     let catalog = Catalog::new(
         workflow.client.list_all_tools().await?,
         workspace.client.list_all_tools().await?,
@@ -122,6 +145,8 @@ async fn serve(
         workflow: workflow.client.peer().clone(),
         workspace: workspace.client.peer().clone(),
         catalog: Arc::new(tokio::sync::RwLock::new(catalog)),
+        session_id,
+        follow_up_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
         access,
         forward,
         info,
@@ -174,24 +199,37 @@ impl Service {
             ));
         }
         let operation = self.catalog.read().await.operation(name)?.clone();
-        let peer = match operation.owner {
-            Owner::Workflow => &self.workflow,
-            Owner::Workspace => &self.workspace,
-        };
+        follow_ups::call_with_sync(self, &operation, args, context).await
+    }
+
+    pub(super) fn forwarded_meta(&self, context: &RequestContext<RoleServer>) -> RequestMetaObject {
         let mut forwarded_meta = context.meta.clone();
         if forwarded_meta.client_capabilities().is_none()
             && let Some(caps) = context.client_capabilities()
         {
             forwarded_meta.set_client_capabilities(caps);
         }
-        client::call(
-            peer,
-            &operation.native_name,
-            args,
-            forwarded_meta,
-            context.ct.clone(),
-        )
-        .await
+        if !forwarded_meta.contains_key("magistr/sessionId") {
+            forwarded_meta.insert(
+                "magistr/sessionId".to_owned(),
+                Value::String(self.session_id.clone()),
+            );
+        }
+        forwarded_meta
+    }
+
+    pub(super) async fn call_native(
+        &self,
+        operation: &Operation,
+        args: Value,
+        forwarded_meta: RequestMetaObject,
+        cancel: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        let peer = match operation.owner {
+            Owner::Workflow => &self.workflow,
+            Owner::Workspace => &self.workspace,
+        };
+        client::call(peer, &operation.native_name, args, forwarded_meta, cancel).await
     }
 }
 

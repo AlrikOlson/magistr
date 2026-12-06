@@ -386,6 +386,26 @@ mod tests {
         }
     }
 
+    fn run_step(id: &str, started_at: &str) -> crate::run::domain::step::Step {
+        use crate::run::domain::step::{Step, StepStatus, StepType};
+        Step {
+            id: id.into(),
+            title: "Implement the thing".into(),
+            step_type: StepType::Implement,
+            status: StepStatus::Active,
+            estimate: None,
+            started_at: Some(started_at.into()),
+            completed_at: None,
+            artifacts: vec![],
+            checks: vec![],
+            progress: vec![],
+            waiting_reason: None,
+            decision_thread: None,
+            owner_session_id: None,
+            follow_ups: vec![],
+        }
+    }
+
     fn validator() -> jsonschema::Validator {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -566,7 +586,6 @@ mod tests {
         use crate::run::domain::check::{Check, CheckType};
         use crate::run::domain::goal::{Goal, GoalStatus, VerificationMode};
         use crate::run::domain::progress::{Progress, ProgressType};
-        use crate::run::domain::step::{Step, StepStatus, StepType};
         use serde_json::json;
 
         const US: &str = "magistr-676f38";
@@ -607,20 +626,7 @@ mod tests {
             result: String::new(),
             note: None,
         };
-        let run_step = Step {
-            id: "impl-x".into(),
-            title: "Implement the thing".into(),
-            step_type: StepType::Implement,
-            status: StepStatus::Active,
-            estimate: None,
-            started_at: Some("2026-06-08T00:00:00Z".into()),
-            completed_at: None,
-            artifacts: vec![],
-            checks: vec![],
-            progress: vec![],
-            waiting_reason: None,
-            decision_thread: None,
-        };
+        let run_step = run_step("impl-x", "2026-06-08T00:00:00Z");
         let check = Check {
             check_result_id: None,
             check_type: CheckType::Test,
@@ -764,6 +770,8 @@ mod tests {
             progress: vec![],
             waiting_reason: None,
             decision_thread: None,
+            owner_session_id: None,
+            follow_ups: vec![],
         };
         let step_env = from_run_step(
             "magistr-676f38",

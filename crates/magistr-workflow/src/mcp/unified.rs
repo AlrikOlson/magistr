@@ -21,11 +21,11 @@ use std::sync::{Arc, Mutex};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResponse, CancelTaskParams, GetTaskParams, GetTaskResult,
-        Implementation, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
-        PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse,
-        ReadResourceResult, Resource, ResourceContents, ResourceTemplate, ServerCapabilities,
-        ServerConfig, UpdateTaskParams,
+        CallToolRequestParams, CallToolResponse, CancelTaskParams, CustomRequest, CustomResult,
+        ErrorCode, GetTaskParams, GetTaskResult, Implementation, ListResourceTemplatesResult,
+        ListResourcesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams,
+        ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourceTemplate,
+        ServerCapabilities, ServerConfig, UpdateTaskParams,
     },
     service::RequestContext,
     task_manager::TaskManager,
@@ -55,7 +55,7 @@ for the namespace it mirrors itself through:
   tracker_* (2 tools)    plan's mirroring namespace — project the plan into an
                          issue tracker through one provider-agnostic port
   decision_*   (13 tools)   decision log
-  run_*      (7 tools)  run history: open a run, read its status, finish it
+  run_*      (8 tools)  run history: open a run, read its status, finish it
   approval_* (2 tools)  the run family's approvals: ask a person, wait for the answer
   step verbs (5 tools)  arrange_steps, start_step, record_progress, check_step, finish_step
   request_*  (10 tools)   stakeholder requests (capture/research/surface/promote + inbox verbs)
@@ -937,6 +937,25 @@ impl ServerHandler for UnifiedService {
         _context: RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
         self.tasks.cancel_task(&request.task_id)
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        match request.method.as_str() {
+            "magistr/runFollowUpProbe" | "magistr/runFollowUpSync"
+                if self.families.contains(Family::Run) =>
+            {
+                self.run.on_custom_request(request, context).await
+            }
+            _ => Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                request.method,
+                None,
+            )),
+        }
     }
 }
 

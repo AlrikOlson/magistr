@@ -13,12 +13,14 @@ pub mod check_result_ledger;
 pub mod check_result_storage;
 pub mod domain;
 pub mod engine;
+pub mod follow_up_cursor;
 pub mod mcp;
 pub mod output_schemas;
 pub mod persistence;
 pub mod report;
 
 pub use application::RunUseCases;
+pub use follow_up_cursor::FollowUpCursor;
 pub use mcp::service::RunService;
 
 mod saved_cycle;

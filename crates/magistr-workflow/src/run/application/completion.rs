@@ -5,14 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::run::domain::check::{Check, CheckType};
 use crate::run::domain::check_result::CheckResult;
 use crate::run::domain::check_result_settlement::CheckResultSettlement;
+use crate::run::domain::follow_up::{FollowUpDisposition, FollowUpStatus, StepFollowUp};
 use crate::run::domain::goal::VerificationMode;
-use crate::run::domain::step::StepStatus;
+use crate::run::domain::step::{Step, StepStatus};
 use crate::run::engine::RunEngine;
 
 use super::{
     AcceptedCheckResult, CheckContract, CheckExecution, CompletionEvidence, CompletionRefusal,
-    OutstandingCheck, RecoveredFailure, RunError, RunUseCases, SourceFreshness, SourceObservation,
-    StepAdmission,
+    OpenFollowUpBlocker, OutstandingCheck, RecoveredFailure, RunError, RunUseCases,
+    SourceFreshness, SourceObservation, StepAdmission,
 };
 
 pub(super) struct StepCompletionGuard {
@@ -103,6 +104,7 @@ impl RunUseCases {
             .evidence
             .as_ref()
             .ok_or(CompletionRefusal::NoEvidenceCapability)?;
+        self.sync_follow_ups_for_completion(None)?;
         let (snapshot, acceptance_revision, ledger) = {
             let engine = self
                 .lock()
@@ -130,6 +132,15 @@ impl RunUseCases {
                 reason: reason.to_string(),
             }
         })?;
+        if let Some(step_id) = step {
+            let _ = snapshot.admit_step(Some(step_id)).map_err(|reason| {
+                CompletionRefusal::StepNotCurrent {
+                    step_id: step_id.to_owned(),
+                    reason,
+                }
+            })?;
+        }
+        check_run_follow_ups(&snapshot, scope)?;
         let target: StepAdmission = match step {
             Some(step_id) => snapshot.admit_step(Some(step_id)).map_err(|reason| {
                 CompletionRefusal::StepNotCurrent {
@@ -162,79 +173,15 @@ impl RunUseCases {
             })?
             .observation();
         let by_check = attempts_by_check(&check_results, &target.step_instance);
-
-        let mut evidence = CompletionEvidence {
-            run_id: snapshot.run_id.clone(),
-            step_id: target.step_id.clone(),
-            step_instance: target.step_instance.clone(),
-            source_revision: current.revision.clone(),
-            config_digest: current.config_digest.clone(),
-            acceptance_revision: acceptance_revision.clone(),
-            accepted: Vec::new(),
-            recovered: Vec::new(),
-            outstanding: Vec::new(),
-        };
-        let mut observations = BTreeMap::new();
-        let mut judged: Vec<&str> = Vec::new();
-        for contract in &contracts {
-            judged.push(&contract.name);
-            match by_check.get(contract.name.as_str()) {
-                None => evidence.outstanding.push(OutstandingCheck {
-                    check: contract.name.clone(),
-                    check_result_id: None,
-                    reason: format!(
-                        "required check has no check_result on step `{}` in this run (command: {})",
-                        target.step_id, contract.command
-                    ),
-                }),
-                Some(attempts) => {
-                    let current = observe_check_result(
-                        port.as_ref(),
-                        &mut observations,
-                        attempts.last().expect("check attempts"),
-                    )?;
-                    judge(
-                        &mut evidence,
-                        &contract.name,
-                        attempts,
-                        Some(contract),
-                        &current,
-                        &acceptance_revision,
-                    );
-                }
-            }
-        }
-        // Required checks the caller recorded beyond the configured checks
-        // govern too: a failing acceptance-specific check is not evidence.
-        for (check, attempts) in &by_check {
-            if judged.contains(check) {
-                continue;
-            }
-            let Some(latest) = attempts.last() else {
-                continue;
-            };
-            if !latest.required {
-                continue;
-            }
-            if !latest.verified() && latest.passed() {
-                // A self-reported pass neither certifies nor blocks.
-                continue;
-            }
-            let current = observe_check_result(port.as_ref(), &mut observations, latest)?;
-            judge(
-                &mut evidence,
-                check,
-                attempts,
-                None,
-                &current,
-                &acceptance_revision,
-            );
-        }
-        if evidence.is_complete() {
-            Ok(evidence)
-        } else {
-            Err(CompletionRefusal::Outstanding(Box::new(evidence)))
-        }
+        judge_task_evidence(
+            port.as_ref(),
+            &snapshot.run_id,
+            &target,
+            &current,
+            &acceptance_revision,
+            &contracts,
+            &by_check,
+        )
     }
 
     /// Decide whether `step_id` may finish on the evidence of the required
@@ -255,7 +202,16 @@ impl RunUseCases {
         &self,
         step_id: &str,
     ) -> Result<Option<(CompletionEvidence, StepCompletionGuard)>, CompletionRefusal> {
-        let (snapshot, acceptance_revision, ledger, step_checks) = {
+        self.verify_step_for_complete_in_session(step_id, None)
+    }
+
+    pub(super) fn verify_step_for_complete_in_session(
+        &self,
+        step_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<Option<(CompletionEvidence, StepCompletionGuard)>, CompletionRefusal> {
+        self.sync_follow_ups_for_completion(session_id)?;
+        let (snapshot, acceptance_revision, ledger, step_checks, open_follow_ups) = {
             let engine = self
                 .lock()
                 .map_err(|reason| CompletionRefusal::EvidenceUnavailable {
@@ -268,14 +224,24 @@ impl RunUseCases {
             if !matches!(step.status, StepStatus::Active | StepStatus::Waiting) {
                 return Ok(None);
             }
+            let open_follow_ups = collect_step_open_follow_ups(step);
             let step_checks = step.checks.clone();
             (
                 snapshot,
                 engine.acceptance_revision().unwrap_or_default(),
                 engine.check_results().clone(),
                 step_checks,
+                open_follow_ups,
             )
         };
+        if !open_follow_ups.is_empty() {
+            return Err(CompletionRefusal::OpenFollowUps {
+                target: step_id.to_owned(),
+                is_task: false,
+                run_id: snapshot.run_id,
+                items: open_follow_ups,
+            });
+        }
         let target = snapshot.admit_step(Some(step_id)).map_err(|reason| {
             CompletionRefusal::StepNotCurrent {
                 step_id: step_id.to_owned(),
@@ -650,4 +616,257 @@ fn observe_check_result(
         .observation();
     observations.insert(key, observed.clone());
     Ok(observed)
+}
+
+impl RunUseCases {
+    fn sync_follow_ups_for_completion(
+        &self,
+        session_id: Option<&str>,
+    ) -> Result<(), CompletionRefusal> {
+        self.sync_follow_ups_from_port(session_id)
+            .map(|_| ())
+            .map_err(|error| CompletionRefusal::EvidenceUnavailable {
+                reason: error.to_string(),
+            })
+    }
+}
+
+fn judge_task_evidence(
+    port: &dyn super::EvidencePort,
+    run_id: &str,
+    target: &StepAdmission,
+    current: &SourceObservation,
+    acceptance_revision: &str,
+    contracts: &[CheckContract],
+    by_check: &BTreeMap<&str, Vec<&CheckResult>>,
+) -> Result<CompletionEvidence, CompletionRefusal> {
+    let mut evidence = CompletionEvidence {
+        run_id: run_id.to_owned(),
+        step_id: target.step_id.clone(),
+        step_instance: target.step_instance.clone(),
+        source_revision: current.revision.clone(),
+        config_digest: current.config_digest.clone(),
+        acceptance_revision: acceptance_revision.to_owned(),
+        accepted: Vec::new(),
+        recovered: Vec::new(),
+        outstanding: Vec::new(),
+    };
+    let mut observations = BTreeMap::new();
+    let mut judged: Vec<&str> = Vec::new();
+    for contract in contracts {
+        judged.push(&contract.name);
+        match by_check.get(contract.name.as_str()) {
+            None => evidence.outstanding.push(OutstandingCheck {
+                check: contract.name.clone(),
+                check_result_id: None,
+                reason: format!(
+                    "required check has no check_result on step `{}` in this run (command: {})",
+                    target.step_id, contract.command
+                ),
+            }),
+            Some(attempts) => {
+                let Some(latest) = attempts.last() else {
+                    continue;
+                };
+                let current = observe_check_result(port, &mut observations, latest)?;
+                judge(
+                    &mut evidence,
+                    &contract.name,
+                    attempts,
+                    Some(contract),
+                    &current,
+                    acceptance_revision,
+                );
+            }
+        }
+    }
+    // Required checks the caller recorded beyond the configured checks
+    // govern too: a failing acceptance-specific check is not evidence.
+    for (check, attempts) in by_check {
+        if judged.contains(check) {
+            continue;
+        }
+        let Some(latest) = attempts.last() else {
+            continue;
+        };
+        if !latest.required {
+            continue;
+        }
+        if !latest.verified() && latest.passed() {
+            // A self-reported pass neither certifies nor blocks.
+            continue;
+        }
+        let current = observe_check_result(port, &mut observations, latest)?;
+        judge(
+            &mut evidence,
+            check,
+            attempts,
+            None,
+            &current,
+            acceptance_revision,
+        );
+    }
+    if evidence.is_complete() {
+        Ok(evidence)
+    } else {
+        Err(CompletionRefusal::Outstanding(Box::new(evidence)))
+    }
+}
+
+fn check_run_follow_ups(
+    snapshot: &super::RunSnapshot,
+    scope: &str,
+) -> Result<(), CompletionRefusal> {
+    let items = collect_run_open_follow_ups(&snapshot.steps);
+    if items.is_empty() {
+        Ok(())
+    } else {
+        Err(CompletionRefusal::OpenFollowUps {
+            target: scope.to_owned(),
+            is_task: true,
+            run_id: snapshot.run_id.clone(),
+            items,
+        })
+    }
+}
+
+pub(super) fn collect_step_open_follow_ups(step: &Step) -> Vec<OpenFollowUpBlocker> {
+    let mut blockers = Vec::new();
+    for item in &step.follow_ups {
+        if item.disposition != FollowUpDisposition::Blocking || item.status != FollowUpStatus::Open
+        {
+            continue;
+        }
+        if let (Some(item_sid), Some(owner)) =
+            (item.session_id.as_deref(), step.owner_session_id.as_deref())
+            && item_sid != owner
+        {
+            continue;
+        }
+        blockers.push(OpenFollowUpBlocker {
+            step_id: step.id.clone(),
+            path: item.path.clone(),
+            line: item.location.line,
+            reason: follow_up_blocker_reason(item),
+        });
+    }
+    blockers
+}
+
+fn collect_run_open_follow_ups(steps: &[Step]) -> Vec<OpenFollowUpBlocker> {
+    let mut blockers = Vec::new();
+    let mut seen_open: BTreeSet<(String, String)> = BTreeSet::new();
+    for step in steps {
+        for blocker in collect_step_open_follow_ups(step) {
+            seen_open.insert((blocker.step_id.clone(), blocker.path.clone()));
+            blockers.push(blocker);
+        }
+    }
+    for step in steps {
+        for item in &step.follow_ups {
+            if item.disposition != FollowUpDisposition::Blocking
+                || item.status != FollowUpStatus::HandedOff
+            {
+                continue;
+            }
+            if let Some(unresolved) = resolve_handoff_chain(steps, step, item, &seen_open) {
+                blockers.push(unresolved);
+            }
+        }
+    }
+    blockers
+}
+
+fn resolve_handoff_chain(
+    steps: &[Step],
+    origin_step: &Step,
+    origin_item: &StepFollowUp,
+    seen_open: &BTreeSet<(String, String)>,
+) -> Option<OpenFollowUpBlocker> {
+    let mut visited = BTreeSet::new();
+    visited.insert(origin_step.id.as_str());
+    let mut current_item = origin_item;
+    loop {
+        let Some(dest_id) = current_item.handed_to_step.as_deref() else {
+            return Some(OpenFollowUpBlocker {
+                step_id: origin_step.id.clone(),
+                path: origin_item.path.clone(),
+                line: origin_item.location.line,
+                reason: "handed off without a destination step".to_owned(),
+            });
+        };
+        if !visited.insert(dest_id) {
+            return Some(OpenFollowUpBlocker {
+                step_id: origin_step.id.clone(),
+                path: origin_item.path.clone(),
+                line: origin_item.location.line,
+                reason: format!("handoff to step `{dest_id}` forms a cycle"),
+            });
+        }
+        let Some(dest_step) = steps.iter().find(|s| s.id == dest_id) else {
+            return Some(OpenFollowUpBlocker {
+                step_id: origin_step.id.clone(),
+                path: origin_item.path.clone(),
+                line: origin_item.location.line,
+                reason: format!("handed off to missing step `{dest_id}`"),
+            });
+        };
+        if dest_step.status == StepStatus::Skipped {
+            return Some(OpenFollowUpBlocker {
+                step_id: origin_step.id.clone(),
+                path: origin_item.path.clone(),
+                line: origin_item.location.line,
+                reason: format!("handed off to skipped step `{dest_id}`"),
+            });
+        }
+        let Some(dest_item) = dest_step
+            .follow_ups
+            .iter()
+            .find(|f| f.path == origin_item.path)
+        else {
+            return Some(OpenFollowUpBlocker {
+                step_id: origin_step.id.clone(),
+                path: origin_item.path.clone(),
+                line: origin_item.location.line,
+                reason: format!("handed off to step `{dest_id}`, where the follow-up is missing"),
+            });
+        };
+        match dest_item.status {
+            FollowUpStatus::Open => {
+                if seen_open.contains(&(dest_step.id.clone(), dest_item.path.clone())) {
+                    return None;
+                }
+                return Some(OpenFollowUpBlocker {
+                    step_id: dest_step.id.clone(),
+                    path: dest_item.path.clone(),
+                    line: dest_item.location.line,
+                    reason: follow_up_blocker_reason(dest_item),
+                });
+            }
+            FollowUpStatus::HandedOff => {
+                current_item = dest_item;
+            }
+            FollowUpStatus::LookedAt | FollowUpStatus::Changed | FollowUpStatus::Dismissed => {
+                return None;
+            }
+        }
+    }
+}
+
+fn follow_up_blocker_reason(item: &StepFollowUp) -> String {
+    if let Some(cause) = item.causes.first() {
+        if !cause.reason.trim().is_empty() {
+            return cause.reason.clone();
+        }
+        return format!("affected by changes to {}", cause.source_path);
+    }
+    if let Some(reason) = item
+        .dismissal
+        .as_ref()
+        .and_then(|d| d.reopened_reason.as_deref())
+        .filter(|s| !s.trim().is_empty())
+    {
+        return reason.to_owned();
+    }
+    "needs review before finishing".to_owned()
 }

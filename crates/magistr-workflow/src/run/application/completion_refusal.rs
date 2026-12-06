@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::CompletionEvidence;
+use super::{CompletionEvidence, OpenFollowUpBlocker};
 
 /// Why a task may not complete now, in the words the caller needs to act
 /// on: which authority refused and what would satisfy it.
@@ -24,6 +24,13 @@ pub enum CompletionRefusal {
     EvidenceUnavailable { reason: String },
     /// At least one required check has no current, passing check_result.
     Outstanding(Box<CompletionEvidence>),
+    /// At least one blocking follow-up still needs attention.
+    OpenFollowUps {
+        target: String,
+        is_task: bool,
+        run_id: String,
+        items: Vec<OpenFollowUpBlocker>,
+    },
 }
 
 impl fmt::Display for CompletionRefusal {
@@ -67,6 +74,37 @@ impl fmt::Display for CompletionRefusal {
                     f,
                     "\nRe-run the outstanding checks on `{}` against the current tree and complete again.",
                     evidence.step_id
+                )
+            }
+            Self::OpenFollowUps {
+                target,
+                is_task,
+                items,
+                ..
+            } => {
+                let target_kind = if *is_task { "task" } else { "step" };
+                write!(
+                    f,
+                    "Cannot finish {target_kind} `{target}` while {} follow-up item(s) still need attention:",
+                    items.len()
+                )?;
+                for item in items {
+                    match item.line {
+                        Some(line) => write!(
+                            f,
+                            "\n  - {}:{line} (step `{}`): {}",
+                            item.path, item.step_id, item.reason
+                        )?,
+                        None => write!(
+                            f,
+                            "\n  - {} (step `{}`): {}",
+                            item.path, item.step_id, item.reason
+                        )?,
+                    }
+                }
+                write!(
+                    f,
+                    "\nRead or edit each listed file, dismiss it with a reason, or hand it off to a pending step before trying again."
                 )
             }
         }

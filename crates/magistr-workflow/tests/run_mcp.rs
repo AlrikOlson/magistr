@@ -7,17 +7,17 @@ fn service() -> RunService {
 }
 
 #[test]
-fn tools_list_has_14_canonical_entries() {
+fn tools_list_has_15_canonical_entries() {
     let svc = service();
     let tools = svc.list_tools_view();
     assert_eq!(
         tools.len(),
-        14,
-        "expected 14 run tools, including explicit check compaction, got {}",
+        15,
+        "expected 15 run tools, including check compaction and follow-ups, got {}",
         tools.len()
     );
     let run_count = tools.iter().filter(|t| t.name.starts_with("run_")).count();
-    assert_eq!(run_count, 7);
+    assert_eq!(run_count, 8);
 }
 
 #[test]

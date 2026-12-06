@@ -65,6 +65,8 @@ fn run_cycle(progress: Vec<Progress>) -> (Goal, Vec<Step>) {
         progress,
         waiting_reason: None,
         decision_thread: None,
+        owner_session_id: None,
+        follow_ups: vec![],
     };
     (goal, vec![step])
 }

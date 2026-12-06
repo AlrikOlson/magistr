@@ -4,14 +4,16 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     handler::server::{router::tool::ToolRouter, tool::ToolCallContext},
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
-        PaginatedRequestParams, ServerCapabilities, ServerConfig,
+        CallToolRequestParams, CallToolResponse, CallToolResult, CustomRequest, CustomResult,
+        ErrorCode, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
+        ServerConfig,
     },
     service::RequestContext,
 };
+use serde::Deserialize;
 
 use crate::mcp::cache::catalog;
-use crate::run::application::{RunError, RunUseCases};
+use crate::run::application::{ApplyFollowUpSync, RunError, RunUseCases};
 use crate::run::engine::RunEngine;
 use crate::run::output_schemas;
 
@@ -58,6 +60,15 @@ impl RunService {
 
     pub fn use_cases(&self) -> RunUseCases {
         self.use_cases.clone()
+    }
+
+    pub(super) fn session_id_from_meta(context: &RequestContext<RoleServer>) -> Option<&str> {
+        context
+            .meta
+            .get("magistr/sessionId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 
     pub(super) fn typed_result<T: serde::Serialize>(
@@ -149,4 +160,76 @@ impl ServerHandler for RunService {
         let tcc = ToolCallContext::new(self, request, context);
         crate::infra::tool_input::ToolInput::decoded(self.tool_router.call(tcc).await, known)
     }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        let meta_session = Self::session_id_from_meta(&context).map(str::to_owned);
+        match request.method.as_str() {
+            "magistr/runFollowUpProbe" => {
+                let param_session = request
+                    .params
+                    .as_ref()
+                    .and_then(|params| params.get("session_id"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let session = param_session.or(meta_session);
+                let snapshot = self
+                    .use_cases
+                    .probe_follow_ups(session.as_deref())
+                    .map_err(run_error_to_rpc)?;
+                let value = serde_json::to_value(snapshot)
+                    .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+                Ok(CustomResult::new(value))
+            }
+            "magistr/runFollowUpSync" => {
+                let params = request.params.ok_or_else(|| {
+                    ErrorData::invalid_params("Missing follow-up sync payload", None)
+                })?;
+                let mut payload: FollowUpSyncRequest = serde_json::from_value(params)
+                    .map_err(|err| ErrorData::invalid_params(err.to_string(), None))?;
+                if payload
+                    .sync
+                    .session_id
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+                {
+                    payload.sync.session_id = meta_session;
+                }
+                let observed = self
+                    .use_cases
+                    .apply_follow_up_sync_with_claim(payload.sync, payload.claim_step_id.as_deref())
+                    .map_err(run_error_to_rpc)?;
+                let value = serde_json::to_value(observed.value)
+                    .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+                Ok(CustomResult::new(value))
+            }
+            _ => Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                request.method,
+                None,
+            )),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct FollowUpSyncRequest {
+    sync: ApplyFollowUpSync,
+    #[serde(default)]
+    claim_step_id: Option<String>,
+}
+
+fn run_error_to_rpc(error: RunError) -> ErrorData {
+    if error.message() == "engine mutex poisoned" {
+        return RunService::poisoned();
+    }
+    if error.kind() == "invalid_args" {
+        return ErrorData::invalid_params(error.message().to_owned(), None);
+    }
+    ErrorData::internal_error(error.message().to_owned(), None)
 }

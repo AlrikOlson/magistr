@@ -1,6 +1,8 @@
 use magistr_workflow_contracts::Observed;
 use std::sync::Arc;
 
+pub(crate) mod follow_up_action_output;
+
 use rmcp::model::JsonObject;
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
@@ -120,6 +122,8 @@ pub struct StatusOutput {
     pub checks: Vec<CheckRef>,
     pub artifacts: Vec<ArtifactRef>,
     pub decision_refs: Vec<DecisionRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<Value>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -239,6 +243,7 @@ pub fn output_schema_for(tool_name: &str) -> Option<Arc<JsonObject>> {
             schema_for!(crate::run::check_result_compaction::CheckResultCompaction).to_value()
         }
         "run_status" => schema_for!(StatusOutput).to_value(),
+        "run_follow_up" => schema_for!(follow_up_action_output::FollowUpActionOutput).to_value(),
         "run_export" => schema_for!(ExportOutput).to_value(),
         "run_reset" => schema_for!(Observed<ClearOutput>).to_value(),
         _ => return None,

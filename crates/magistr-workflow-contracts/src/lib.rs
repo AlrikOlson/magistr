@@ -57,8 +57,9 @@ pub use request::{
     Enrichment, REQUESTS_SCHEMA_VERSION, Request, RequestFrame, RequestKind, RequestStatus,
 };
 pub use run::{
-    Artifact, ArtifactType, Check, CheckType, Goal, GoalStatus, Progress, ProgressType, RunFrame,
-    Step, StepStatus, StepType, VerificationMode,
+    Artifact, ArtifactType, Check, CheckType, FollowUpCause, FollowUpConfidence, FollowUpDismissal,
+    FollowUpDisposition, FollowUpKind, FollowUpLocation, FollowUpStatus, Goal, GoalStatus,
+    Progress, ProgressType, RunFrame, Step, StepFollowUp, StepStatus, StepType, VerificationMode,
 };
 
 pub use family::{EPOCH_KEY, SEQ_KEY};
