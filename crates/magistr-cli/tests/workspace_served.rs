@@ -1194,18 +1194,24 @@ async fn read_map_script_and_plugin_tools_answer_and_misuse_is_a_protocol_error(
 async fn a_cancelled_request_token_stops_the_search_instead_of_burning_on() {
     let dir = workspace(&[("src/app.ts", APP_TS)]);
     let service = open(dir.path(), &[]).await;
+    let session = service.new_session().expect("session");
     let cancel = CancellationToken::new();
     cancel.cancel();
     let mut input = SearchInput::new("app");
     input.mode = SearchMode::Lexical;
-    let answered = tokio::time::timeout(Duration::from_secs(20), service.search(&input, cancel))
-        .await
-        .expect("a cancelled search answers promptly");
+    let answered = tokio::time::timeout(
+        Duration::from_secs(20),
+        service.search(&input, &session, cancel),
+    )
+    .await
+    .expect("a cancelled search answers promptly");
     assert!(
         matches!(answered, WorkspaceResponse::Failure { .. }),
         "a cancelled request is a typed refusal, never a result"
     );
-    let live = service.search(&input, CancellationToken::new()).await;
+    let live = service
+        .search(&input, &session, CancellationToken::new())
+        .await;
     assert!(matches!(live, WorkspaceResponse::Success { .. }));
     Arc::try_unwrap(service)
         .ok()
@@ -1242,4 +1248,205 @@ async fn a_served_edit_over_a_tiny_budget_reports_the_applied_outcome_and_a_retr
     assert_eq!(error_code(&retried), "STALE_ANCHOR", "{retried}");
     assert_eq!(read(root, "src/app.ts").matches("return 2;").count(), 1);
     close(client, server, service).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn served_read_search_and_script_record_per_session_reads_and_skip_files_mode() {
+    let dir = workspace(&[
+        ("src/app.ts", APP_TS),
+        (
+            "src/extra.ts",
+            "export function extra() {\n  return 9;\n}\n",
+        ),
+    ]);
+    let service = open(dir.path(), &[]).await;
+    let (client, server) = serve(&service, TestClient::plain()).await;
+    let alice = || Some(meta(&[("magistr/sessionId", json!("alice"))]));
+    let bob = || Some(meta(&[("magistr/sessionId", json!("bob"))]));
+
+    let read_res = envelope(
+        &call_with_meta(
+            &client,
+            "read",
+            json!({"file": "src/app.ts", "lines": {"start": 1, "end": 2}}),
+            alice(),
+        )
+        .await
+        .expect("read"),
+    );
+    assert_eq!(read_res["ok"], true, "{read_res}");
+
+    let search_res = envelope(
+        &call_with_meta(
+            &client,
+            "search",
+            json!({"query": "return 1", "mode": "lexical", "context": 1}),
+            bob(),
+        )
+        .await
+        .expect("lexical search"),
+    );
+    assert_eq!(search_res["ok"], true, "{search_res}");
+
+    let files_res = envelope(
+        &call_with_meta(
+            &client,
+            "search",
+            json!({"query": "extra", "mode": "files"}),
+            alice(),
+        )
+        .await
+        .expect("files search"),
+    );
+    assert_eq!(files_res["ok"], true, "{files_res}");
+
+    let script_res = envelope(
+        &call_with_meta(
+            &client,
+            "script",
+            json!({
+                "source": "workspace.read({ file: 'src/extra.ts', lines: { start: 1, end: 1 } }); workspace.search({ query: 'return 9', mode: 'lexical', context: 0 }); return true;"
+            }),
+            alice(),
+        )
+        .await
+        .expect("script"),
+    );
+    assert_eq!(script_res["ok"], true, "{script_res}");
+
+    let range = |file: &str, start_line: usize, end_line: usize| {
+        magistr_workspace::read_record::ReadQueryRange {
+            file: file.to_owned(),
+            start_line,
+            end_line,
+        }
+    };
+    let alice_reads = service
+        .query_reads_for_session(
+            "alice",
+            &[
+                range("src/app.ts", 1, 2),
+                range("src/app.ts", 1, 3),
+                range("src/extra.ts", 1, 2),
+                range("src/extra.ts", 1, 1),
+            ],
+        )
+        .expect("alice reads");
+    assert!(alice_reads[0].read);
+    assert!(!alice_reads[1].read);
+    assert!(alice_reads[2].read);
+    assert!(alice_reads[3].read);
+
+    let bob_reads = service
+        .query_reads_for_session(
+            "bob",
+            &[range("src/app.ts", 1, 3), range("src/extra.ts", 1, 1)],
+        )
+        .expect("bob reads");
+    assert!(bob_reads[0].read);
+    assert!(!bob_reads[1].read);
+
+    close(client, server, service).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn served_read_uses_anonymous_fallback_session_and_preserves_explicit_reads_across_restart() {
+    let extra = "line 1\nline 2\nexport function extra() {\n  return 9;\n}\nline 6\n";
+    let dir = workspace(&[("src/app.ts", APP_TS), ("src/extra.ts", extra)]);
+    let service = open(dir.path(), &[]).await;
+    let (client, server) = serve(&service, TestClient::plain()).await;
+
+    let anon_res = call(
+        &client,
+        "read",
+        json!({"file": "src/app.ts", "lines": {"start": 1, "end": 2}}),
+    )
+    .await;
+    assert_eq!(anon_res["ok"], true, "{anon_res}");
+    assert_eq!(service.read_record_stats().expect("anon stats").sessions, 1);
+
+    let persisted = || Some(meta(&[("magistr/sessionId", json!("persisted"))]));
+    let read_res = envelope(
+        &call_with_meta(
+            &client,
+            "read",
+            json!({"file": "src/app.ts", "lines": {"start": 1, "end": 3}}),
+            persisted(),
+        )
+        .await
+        .expect("explicit read"),
+    );
+    assert_eq!(read_res["ok"], true, "{read_res}");
+
+    let search_res = envelope(
+        &call_with_meta(
+            &client,
+            "search",
+            json!({"query": "return 9", "mode": "lexical", "context": 1}),
+            persisted(),
+        )
+        .await
+        .expect("explicit search"),
+    );
+    assert_eq!(search_res["ok"], true, "{search_res}");
+    assert_eq!(
+        service
+            .read_record_stats()
+            .expect("pre-restart stats")
+            .sessions,
+        2
+    );
+
+    let range = |file: &str, start_line: usize, end_line: usize| {
+        magistr_workspace::read_record::ReadQueryRange {
+            file: file.to_owned(),
+            start_line,
+            end_line,
+        }
+    };
+    let query_ranges = [
+        range("src/app.ts", 1, 3),
+        range("src/extra.ts", 3, 5),
+        range("src/extra.ts", 2, 2),
+        range("src/extra.ts", 6, 6),
+    ];
+    let pre_restart = service
+        .query_reads_for_session("persisted", &query_ranges)
+        .expect("persisted reads before restart");
+
+    close(client, server, service).await;
+
+    let reopened = open(dir.path(), &[]).await;
+    assert_eq!(
+        reopened
+            .read_record_stats()
+            .expect("post-restart stats")
+            .sessions,
+        2
+    );
+    let app_hash = magistr_workspace::file_content::FileContent::decode(APP_TS.as_bytes().to_vec())
+        .content_hash();
+    let extra_hash =
+        magistr_workspace::file_content::FileContent::decode(extra.as_bytes().to_vec())
+            .content_hash();
+    let matches = reopened
+        .query_reads_for_session("persisted", &query_ranges)
+        .expect("persisted reads after restart");
+    assert_eq!(matches, pre_restart);
+    assert!(matches[0].read);
+    assert_eq!(matches[0].content_hash.as_deref(), Some(app_hash.as_str()));
+    assert!(matches[1].read);
+    assert_eq!(
+        matches[1].content_hash.as_deref(),
+        Some(extra_hash.as_str())
+    );
+    assert!(!matches[2].read);
+    assert!(!matches[3].read);
+
+    Arc::try_unwrap(reopened)
+        .ok()
+        .expect("sole handle")
+        .shutdown()
+        .await
+        .expect("clean shutdown");
 }

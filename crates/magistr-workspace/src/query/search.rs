@@ -19,8 +19,17 @@ pub(super) async fn run(
     queries: &WorkspaceQueries<'_>,
     input: &SearchInput,
 ) -> WorkspaceResponse<SearchGroup> {
+    run_with_hashes(queries, input).await.0
+}
+
+/// Search admitted live files and return the response together with validated
+/// per-file content hashes from candidate scanning (empty for `files` or failure).
+pub(crate) async fn run_with_hashes(
+    queries: &WorkspaceQueries<'_>,
+    input: &SearchInput,
+) -> (WorkspaceResponse<SearchGroup>, BTreeMap<String, String>) {
     match execute(queries, input).await {
-        Ok(response) => response,
+        Ok(result) => result,
         Err(error)
             if error.kind == ErrorKind::IndexUnavailable
                 && input.mode == SearchMode::References =>
@@ -38,20 +47,23 @@ pub(super) async fn run(
                     )
                 },
             );
-            WorkspaceResponse::Failure {
-                version: EnvelopeVersion::LATEST,
-                error,
-                notes: Some(vec![progress]),
-            }
+            (
+                WorkspaceResponse::Failure {
+                    version: EnvelopeVersion::LATEST,
+                    error,
+                    notes: Some(vec![progress]),
+                },
+                BTreeMap::new(),
+            )
         }
-        Err(error) => budget::failure(error),
+        Err(error) => (budget::failure(error), BTreeMap::new()),
     }
 }
 
 async fn execute(
     queries: &WorkspaceQueries<'_>,
     input: &SearchInput,
-) -> Result<WorkspaceResponse<SearchGroup>, WorkspaceError> {
+) -> Result<(WorkspaceResponse<SearchGroup>, BTreeMap<String, String>), WorkspaceError> {
     validate(input)?;
     let scope = SearchScope::new(input)?;
     let scoped: Vec<_> = queries
@@ -168,16 +180,19 @@ async fn execute(
         ],
         cursor,
     )?;
-    Ok(WorkspaceResponse::Success {
-        version: EnvelopeVersion::LATEST,
-        freshness,
-        budget: Budget {
-            requested: input.budget,
-            used,
+    Ok((
+        WorkspaceResponse::Success {
+            version: EnvelopeVersion::LATEST,
+            freshness,
+            budget: Budget {
+                requested: input.budget,
+                used,
+            },
+            results,
+            notes: (!notes.is_empty()).then_some(notes),
         },
-        results,
-        notes: (!notes.is_empty()).then_some(notes),
-    })
+        hashes,
+    ))
 }
 
 type ReferenceHits = (Vec<RankingCandidate>, BTreeMap<String, String>);

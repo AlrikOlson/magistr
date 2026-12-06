@@ -30,6 +30,7 @@ mod os_file_lock;
 pub mod paths;
 pub mod plugins;
 pub mod query;
+pub mod read_record;
 pub mod response;
 #[cfg(feature = "sandbox")]
 pub mod sandbox;

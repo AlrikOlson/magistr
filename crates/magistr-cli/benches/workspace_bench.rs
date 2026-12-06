@@ -432,10 +432,15 @@ async fn bench_index(args: &Args, run: &mut Run) {
     // the first lexical answer all count.
     let start = Instant::now();
     let service = open(dir.path()).await;
+    let session = service.new_session().expect("session");
     let mut probe = SearchInput::new("bulk_0_1");
     probe.mode = SearchMode::Lexical;
     probe.path = Some("bulk/mod_0.ts".into());
-    let hits = group_hits(&service.search(&probe, CancellationToken::new()).await);
+    let hits = group_hits(
+        &service
+            .search(&probe, &session, CancellationToken::new())
+            .await,
+    );
     let tier0_s = start.elapsed().as_secs_f64();
     if hits == 0 {
         run.fail("tier-0 probe returned no hits");
@@ -467,7 +472,7 @@ async fn bench_index(args: &Args, run: &mut Run) {
     let mut symbol = ReadInput::new("bulk/mod_0.ts");
     symbol.symbol = Some("bulk_0_1".into());
     if !matches!(
-        service.read(&symbol).await,
+        service.read(&symbol, &session).await,
         WorkspaceResponse::Success { .. }
     ) {
         run.fail("a known bulk function does not resolve by symbol");
@@ -501,7 +506,11 @@ async fn bench_index(args: &Args, run: &mut Run) {
     }
     let mut needle = SearchInput::new("fts_needle_marker");
     needle.mode = SearchMode::Lexical;
-    let needle_hits = group_hits(&service.search(&needle, CancellationToken::new()).await);
+    let needle_hits = group_hits(
+        &service
+            .search(&needle, &session, CancellationToken::new())
+            .await,
+    );
     if needle_hits < 2 {
         run.fail(format!(
             "plain-text needle rows missing (matched {needle_hits}, expected >= 2)"
@@ -635,10 +644,11 @@ async fn bench_refs(args: &Args, run: &mut Run) {
         input.budget = REFS_BUDGET;
         input
     };
+    let session = service.new_session().expect("session");
     // Warmup: first calls page the index into cache like a live server's would be.
     for (_, name, _) in &queries {
         service
-            .search(&references(name), CancellationToken::new())
+            .search(&references(name), &session, CancellationToken::new())
             .await;
     }
     let mut samples: Vec<f64> = Vec::new();
@@ -647,7 +657,9 @@ async fn bench_refs(args: &Args, run: &mut Run) {
         let which = iteration % queries.len();
         let input = references(queries[which].1);
         let started = Instant::now();
-        let response = service.search(&input, CancellationToken::new()).await;
+        let response = service
+            .search(&input, &session, CancellationToken::new())
+            .await;
         let ms = started.elapsed().as_secs_f64() * 1e3;
         samples.push(ms);
         per_query[which].0.push(ms);

@@ -23,6 +23,7 @@ struct Harness {
     policy: WorkspacePolicy,
     worker: WorkerSupervisor,
     journal: JournalDb,
+    reads: crate::read_record::ReadRecordStore,
     seal: ConfirmationSeal,
 }
 
@@ -43,6 +44,11 @@ impl Harness {
             root.path().join(".magistr/workspace/journal.db"),
         ))
         .unwrap();
+        let reads =
+            crate::read_record::ReadRecordStore::open(crate::read_record::ReadRecordOptions::new(
+                root.path().join(".magistr/workspace/reads.db"),
+            ))
+            .unwrap();
         let key = WorkspaceKeyStore::new(root.path().join(".magistr/workspace"))
             .ensure()
             .unwrap();
@@ -51,6 +57,7 @@ impl Harness {
             policy,
             worker,
             journal,
+            reads,
             seal: ConfirmationSeal::new(&key, 1),
         };
         harness.write("notes/a.txt", "one TODO\ntwo TODO\n");
@@ -80,6 +87,7 @@ impl Harness {
             "suite",
         )
         .unwrap()
+        .with_read_record(&self.reads)
     }
 }
 
@@ -329,6 +337,18 @@ async fn host_calls_are_serviced_journaled_and_bounded() {
         .map(|unit| unit["text"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(text, "{\"count\":42}");
+    let recorded = h
+        .reads
+        .query(
+            "suite",
+            &[crate::read_record::ReadQueryRange {
+                file: "config.json".to_owned(),
+                start_line: 1,
+                end_line: 1,
+            }],
+        )
+        .expect("query read record");
+    assert!(recorded[0].read);
 
     let exec = FakeGuest::emitting(
         |_, _| json!({"k": "call", "i": 0, "req": {"method": "exec", "args": "rm -rf /"}}),

@@ -82,10 +82,13 @@ async fn dispatch(
     match name {
         "workspace_status" => answer(service.status().await, version),
         "map" => answer(service.map(&arguments::map_input(args)?).await, version),
-        "read" => answer(service.read(&arguments::read_input(args)?).await, version),
+        "read" => answer(
+            service.read(&arguments::read_input(args)?, session).await,
+            version,
+        ),
         "search" => answer(
             service
-                .search(&arguments::search_input(args)?, context.ct.clone())
+                .search(&arguments::search_input(args)?, session, context.ct.clone())
                 .await,
             version,
         ),

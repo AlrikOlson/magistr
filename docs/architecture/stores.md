@@ -25,6 +25,7 @@ Today that runtime is SQLite 3.53.2 (`rusqlite` 0.40.2, `libsqlite3-sys`
 | Store | File | Journal mode | Writers | Checkpointers | Readers | Advisory |
 |---|---|---|---|---|---|---|
 | Workspace journal | `.magistr/workspace/journal.db` | `WAL`, or `TRUNCATE` on a network filesystem; the applied mode is read back | One: the admitted `WorkspaceService` (`JournalDb`, exclusive `.magistr/workspace/server.lock`) | The same connection, and only it | `JournalReader` and doctor probes open `SQLITE_OPEN_READ_ONLY`; a bridge attaches to the owner instead of opening the file | Outside: one writer that is the sole checkpointer; read-only connections cannot write or reset the WAL |
+| Workspace read record | `.magistr/workspace/reads.db` | `WAL`, or `TRUNCATE` on a network filesystem | One: the admitted `WorkspaceService` (`ReadRecordStore`, exclusive `.magistr/workspace/server.lock`) | The same connection, and only it | None outside the owner; `WorkspaceService` read queries and stats use the same connection | Outside: single writer/reader connection behind `.magistr/workspace/server.lock` |
 | Workspace index cache | `.magistr/workspace/native-index.db` | `WAL`, or `TRUNCATE` on a network filesystem; `synchronous=NORMAL` | One: `IndexCache` behind the exclusive `native-index.lock`; a second opener is refused | The same connection | A read-only probe before open and the doctor's read-only health probe; the lock is never taken by readers | Outside: single connection; rebuildable cache data |
 | Sessions store | `$XDG_DATA_HOME/magistr/sessions.db` (default `~/.local/share/magistr/sessions.db`) | `WAL`, set by every opener | Every `open_db` caller holds a read-write connection: `magistr sessions` (list, tag, purge, handoff) and the home screen's session query; `open_db` itself runs pending migrations | Every read-write connection auto-checkpoints on commit | Nothing opens it read-only | Inside before this baseline: two processes (a home screen beside a `sessions` command) hold read-write WAL connections and each may write and checkpoint. Fixed by the runtime floor; a controlled fixture drives four connections through overlapping inserts and `wal_checkpoint(TRUNCATE)` and verifies `integrity_check` |
 | Plugin storage | Caller-named path | `WAL`, set per operation | `SqliteStorage` opens one short-lived connection per store, load, list or delete | That connection | None besides those operations | Outside as used: no production composition opens it; exercised by its own tests only |
@@ -49,6 +50,13 @@ workflow server is not opened by any current code.
   currently read reference-produced files. The automatic-upgrade policy additionally
   requires existing installations to retain their durable history during conversion.
   The frozen `fixtures/upgrades/workbench-v3.sql` schema exercises that admission path.
+- **Read record.** `.magistr/workspace/reads.db` opens under the same
+  `.magistr/workspace/server.lock` admission as `journal.db` with `WAL` (or
+  `TRUNCATE` on a network filesystem), enforces a fail-closed `user_version = 1`
+  schema gate without touching unrecognized or newer data
+  (`refuses_future_user_version_and_invalid_schemas_without_touching_data`), and
+  maintains a `50,000`-row default FIFO size bound across all sessions
+  (`fifo_eviction_enforces_max_entries_and_zero_bound`).
 - **Index cache.** `live_owner_refuses_second_open_without_rebuilding_and_releases_on_drop`
   proves the single-connection topology; corruption rebuilds only the four
   expendable cache paths.

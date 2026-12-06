@@ -5,6 +5,7 @@ use crate::{
     index::IndexError,
     jail::KeyError,
     journal::JournalError,
+    read_record::ReadRecordError,
     worker::WorkerError,
 };
 
@@ -29,6 +30,8 @@ pub enum WorkspaceOpenError {
     Key(#[from] KeyError),
     #[error("journal: {0}")]
     Journal(JournalError),
+    #[error("read record: {0}")]
+    ReadRecord(ReadRecordError),
     #[error("worker: {0}")]
     Worker(#[from] WorkerError),
     #[error("index: {0}")]
@@ -70,6 +73,15 @@ impl WorkspaceOpenError {
                 "the journal cannot be read by this binary: {detail}; upgrade magistr — durable data was left untouched"
             )),
             other => Self::Journal(other),
+        }
+    }
+
+    pub(super) fn read_record(error: ReadRecordError) -> Self {
+        match error {
+            ReadRecordError::UnsupportedVersion(detail) => Self::UnsupportedVersion(format!(
+                "the read record cannot be read by this binary: {detail}; upgrade magistr — durable data was left untouched"
+            )),
+            other => Self::ReadRecord(other),
         }
     }
 

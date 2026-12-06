@@ -28,6 +28,7 @@ pub struct WorkspaceCommands<'a> {
     pub(super) options: FormatterOptions,
     pub(super) session_id: String,
     pub(super) reads: SourceReads<'a>,
+    pub(super) read_record: Option<&'a crate::read_record::ReadRecordStore>,
     pub(super) formatter_tasks: tokio_util::task::TaskTracker,
     /// Which files parse-verify reaches the worker for, and as what.
     pub(super) languages: SourceLanguages,
@@ -52,9 +53,18 @@ impl<'a> WorkspaceCommands<'a> {
             options,
             session_id: session_id.into(),
             reads: SourceReads::new(policy)?,
+            read_record: None,
             formatter_tasks: tokio_util::task::TaskTracker::new(),
             languages: SourceLanguages::bundled(),
         })
+    }
+
+    pub(crate) fn with_read_record(
+        mut self,
+        reads: &'a crate::read_record::ReadRecordStore,
+    ) -> Self {
+        self.read_record = Some(reads);
+        self
     }
 
     pub(crate) fn with_formatter_tasks(mut self, tasks: tokio_util::task::TaskTracker) -> Self {

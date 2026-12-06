@@ -88,8 +88,9 @@ async fn built(service: &WorkspaceService, after: u64) -> IndexStatus {
 async fn references(service: &WorkspaceService, symbol: &str) -> WorkspaceResponse<SearchGroup> {
     let mut input = SearchInput::new(symbol);
     input.mode = SearchMode::References;
+    let session = service.new_session().expect("session");
     service
-        .search(&input, tokio_util::sync::CancellationToken::new())
+        .search(&input, &session, tokio_util::sync::CancellationToken::new())
         .await
 }
 

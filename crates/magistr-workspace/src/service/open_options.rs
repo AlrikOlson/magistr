@@ -21,6 +21,8 @@ pub struct WorkspaceOpenOptions {
     pub formatter: FormatterOptions,
     /// Stable shared lock retained while this source owner keeps its containing working copy open.
     pub lifecycle_lock: Option<PathBuf>,
+    /// Maximum number of interval rows retained in the durable per-session read record store.
+    pub read_record_max_entries: usize,
     /// The retained QuickJS-ng interpreter; absent, the script verb is not offered.
     #[cfg(feature = "sandbox")]
     pub interpreter: Option<crate::commands::ScriptInterpreter>,
@@ -39,6 +41,7 @@ impl WorkspaceOpenOptions {
             network_override: None,
             formatter: FormatterOptions::default(),
             lifecycle_lock: None,
+            read_record_max_entries: crate::read_record::ReadRecordOptions::DEFAULT_MAX_ENTRIES,
             #[cfg(feature = "sandbox")]
             interpreter: None,
         }
@@ -81,6 +84,12 @@ impl WorkspaceOpenOptions {
     #[must_use]
     pub fn with_formatter(mut self, formatter: FormatterOptions) -> Self {
         self.formatter = formatter;
+        self
+    }
+
+    #[must_use]
+    pub fn with_read_record_max_entries(mut self, max_entries: usize) -> Self {
+        self.read_record_max_entries = max_entries;
         self
     }
 

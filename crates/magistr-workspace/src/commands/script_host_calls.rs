@@ -7,7 +7,11 @@ use serde_json::Value;
 use super::WorkspaceCommands;
 use crate::{
     contracts::WorkspaceResponse,
-    query::{ReadInput, ReadRange, ReadSurround, SearchInput, SearchScope},
+    query::{
+        ReadInput, ReadRange, ReadRow, ReadSurround, SearchGroup, SearchInput, SearchMode,
+        SearchScope, budget,
+    },
+    read_record::{from_read_response, from_search_response, workspace_error},
     response::ResponseAdapter,
 };
 
@@ -46,7 +50,16 @@ async fn search(commands: &WorkspaceCommands<'_>, args: Option<&Value>) -> Resul
     let input: SearchInput = serde_json::from_value(Value::Object(object.clone()))
         .map_err(|error| format!("workspace.search args are malformed: {error}"))?;
     let queries = commands.queries().map_err(|error| error.message)?;
-    envelope(&queries.search(&input).await)
+    let (response, hashes) = queries.search_with_hashes(&input).await;
+    if input.mode != SearchMode::Files
+        && let Some(read_record) = commands.read_record
+    {
+        let entries = from_search_response(&response, &hashes);
+        if let Err(error) = read_record.record(&commands.session_id, &entries) {
+            return envelope(&budget::failure::<SearchGroup>(workspace_error(error)));
+        }
+    }
+    envelope(&response)
 }
 
 async fn read(commands: &WorkspaceCommands<'_>, args: Option<&Value>) -> Result<Value, String> {
@@ -85,7 +98,14 @@ async fn read(commands: &WorkspaceCommands<'_>, args: Option<&Value>) -> Result<
         input.budget = budget;
     }
     let queries = commands.queries().map_err(|error| error.message)?;
-    envelope(&queries.read(&input).await)
+    let response = queries.read(&input).await;
+    if let Some(read_record) = commands.read_record {
+        let entries = from_read_response(&response);
+        if let Err(error) = read_record.record(&commands.session_id, &entries) {
+            return envelope(&budget::failure::<ReadRow>(workspace_error(error)));
+        }
+    }
+    envelope(&response)
 }
 
 fn glob(commands: &WorkspaceCommands<'_>, args: Option<&Value>) -> Result<Value, String> {

@@ -27,8 +27,12 @@ use crate::{
     jail::WorkspaceKeyStore,
     journal::{JournalDb, JournalDbOptions, JournalMode},
     query::{
-        MapInput, MapRow, ReadInput, ReadRow, SearchGroup, SearchInput, SourceObservation,
-        WorkspaceQueries,
+        MapInput, MapRow, ReadInput, ReadRow, SearchGroup, SearchInput, SearchMode,
+        SourceObservation, WorkspaceQueries,
+    },
+    read_record::{
+        ReadQueryMatch, ReadQueryRange, ReadRecordOptions, ReadRecordStats, ReadRecordStore,
+        RecordedRead, from_read_response, from_search_response,
     },
     snapshot::{
         MutationReceipt, SelectionPolicy, SnapshotError, SnapshotValidation, SourceSnapshot,
@@ -53,6 +57,7 @@ pub struct WorkspaceService {
     worker: Arc<WorkerSupervisor>,
     index: WorkspaceIndex,
     journal: Mutex<JournalDb>,
+    reads: ReadRecordStore,
     seal: ConfirmationSeal,
     executor: ProcessExecutor,
     trace: TraceRecorder,
@@ -117,13 +122,19 @@ impl WorkspaceService {
         let policy = WorkspacePolicy::resolve(&options.resolve_options(root.clone()))
             .map_err(WorkspaceOpenError::policy)?;
         let key = WorkspaceKeyStore::new(&state_dir).ensure()?;
-        let mut journal_options = JournalDbOptions::new(state_dir.join("journal.db"));
-        journal_options.journal_mode = if detection.network_fs {
+        let journal_mode = if detection.network_fs {
             JournalMode::Truncate
         } else {
             JournalMode::Wal
         };
+        let mut journal_options = JournalDbOptions::new(state_dir.join("journal.db"));
+        journal_options.journal_mode = journal_mode;
         let journal = JournalDb::open(journal_options).map_err(WorkspaceOpenError::journal)?;
+        let mut read_record_options = ReadRecordOptions::new(state_dir.join("reads.db"));
+        read_record_options.journal_mode = journal_mode;
+        read_record_options.max_entries = options.read_record_max_entries;
+        let reads =
+            ReadRecordStore::open(read_record_options).map_err(WorkspaceOpenError::read_record)?;
         if let Some(upgrade) = upgrade {
             upgrade.finish(&journal)?;
         }
@@ -162,6 +173,7 @@ impl WorkspaceService {
             worker,
             index,
             journal: Mutex::new(journal),
+            reads,
             seal: ConfirmationSeal::new(&key, lock.generation().get()),
             trace,
             formatter: options.formatter.clone(),
@@ -294,11 +306,26 @@ impl WorkspaceService {
         }
     }
 
-    pub async fn read(&self, input: &ReadInput) -> WorkspaceResponse<ReadRow> {
-        match self.queries(CancellationToken::new()) {
-            Ok(queries) => self.with_notes(queries.read(input).await),
-            Err(error) => self.with_notes(crate::query::budget::failure(error)),
+    pub async fn read(
+        &self,
+        input: &ReadInput,
+        session: &WorkspaceSession,
+    ) -> WorkspaceResponse<ReadRow> {
+        if let Err(error) = session.validate(&self.root, self.generation()) {
+            return self.with_notes(crate::query::budget::failure(error));
         }
+        let queries = match self.queries(CancellationToken::new()) {
+            Ok(queries) => queries,
+            Err(error) => return self.with_notes(crate::query::budget::failure(error)),
+        };
+        let response = queries.read(input).await;
+        let entries = from_read_response(&response);
+        if let Err(error) = self.reads.record(session.id(), &entries) {
+            return self.with_notes(crate::query::budget::failure(
+                crate::read_record::workspace_error(error),
+            ));
+        }
+        self.with_notes(response)
     }
 
     /// Read one admitted file as exact bytes, bounded by the live reader's
@@ -340,24 +367,42 @@ impl WorkspaceService {
     pub async fn search(
         &self,
         input: &SearchInput,
+        session: &WorkspaceSession,
         cancel: CancellationToken,
     ) -> WorkspaceResponse<SearchGroup> {
+        if let Err(error) = session.validate(&self.root, self.generation()) {
+            return self.with_notes(crate::query::budget::failure(error));
+        }
         let queries = match self.queries(cancel) {
             Ok(queries) => queries,
             Err(error) => return self.with_notes(crate::query::budget::failure(error)),
         };
         #[cfg(feature = "sandbox")]
-        if !self.resolver_specs.is_empty() {
+        let (response, hashes) = if !self.resolver_specs.is_empty() {
             let host = self.plugin_host();
             let resolver = crate::extensions::PluginResolver::new(
                 &host,
                 self.root.to_string_lossy(),
                 self.resolver_specs.clone(),
             );
-            let response = queries.with_resolver(&resolver).search(input).await;
-            return self.with_notes(response);
+            queries
+                .with_resolver(&resolver)
+                .search_with_hashes(input)
+                .await
+        } else {
+            queries.search_with_hashes(input).await
+        };
+        #[cfg(not(feature = "sandbox"))]
+        let (response, hashes) = queries.search_with_hashes(input).await;
+        if input.mode != SearchMode::Files {
+            let entries = from_search_response(&response, &hashes);
+            if let Err(error) = self.reads.record(session.id(), &entries) {
+                return self.with_notes(crate::query::budget::failure(
+                    crate::read_record::workspace_error(error),
+                ));
+            }
         }
-        self.with_notes(queries.search(input).await)
+        self.with_notes(response)
     }
 
     /// Writes serialize on the sole journal writer, as they did behind the
@@ -559,6 +604,48 @@ impl WorkspaceService {
         )
     }
 
+    /// Record observed line ranges for an admitted session.
+    pub fn record_reads(
+        &self,
+        session: &WorkspaceSession,
+        entries: &[RecordedRead],
+    ) -> Result<(), WorkspaceError> {
+        session.validate(&self.root, self.generation())?;
+        self.reads
+            .record(session.id(), entries)
+            .map_err(crate::read_record::workspace_error)
+    }
+
+    /// Check whether requested file line ranges are covered by prior reads in `session`.
+    pub fn query_reads(
+        &self,
+        session: &WorkspaceSession,
+        ranges: &[ReadQueryRange],
+    ) -> Result<Vec<ReadQueryMatch>, WorkspaceError> {
+        session.validate(&self.root, self.generation())?;
+        self.reads
+            .query(session.id(), ranges)
+            .map_err(crate::read_record::workspace_error)
+    }
+
+    /// Check whether requested file line ranges are covered by prior reads for `session_id`.
+    pub fn query_reads_for_session(
+        &self,
+        session_id: &str,
+        ranges: &[ReadQueryRange],
+    ) -> Result<Vec<ReadQueryMatch>, WorkspaceError> {
+        self.reads
+            .query(session_id, ranges)
+            .map_err(crate::read_record::workspace_error)
+    }
+
+    /// Return current retention and occupancy statistics for the workspace read record.
+    pub fn read_record_stats(&self) -> Result<ReadRecordStats, WorkspaceError> {
+        self.reads
+            .stats()
+            .map_err(crate::read_record::workspace_error)
+    }
+
     /// The one background task. The first build is kicked at open, so the
     /// task exists from open on; `None` only once the index has stopped.
     #[must_use]
@@ -646,6 +733,7 @@ impl WorkspaceService {
         )
         .map(|commands| {
             commands
+                .with_read_record(&self.reads)
                 .with_formatter_tasks(self.formatter_tasks.clone())
                 .with_languages(self.languages.clone())
         })

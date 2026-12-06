@@ -88,6 +88,16 @@ impl<'a> WorkspaceQueries<'a> {
         super::search::run(self, input).await
     }
 
+    pub(crate) async fn search_with_hashes(
+        &self,
+        input: &super::SearchInput,
+    ) -> (
+        crate::contracts::WorkspaceResponse<super::SearchGroup>,
+        std::collections::BTreeMap<String, String>,
+    ) {
+        super::search::run_with_hashes(self, input).await
+    }
+
     pub(super) fn freshness(&self) -> Freshness {
         self.index
             .map_or(Freshness::Cold, |index| index.status().freshness)
