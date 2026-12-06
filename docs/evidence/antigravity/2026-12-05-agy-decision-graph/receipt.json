@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "suite": "decision-graph",
+  "renderer": "chromium",
+  "renderer_version": "153.0.8010.12",
+  "timestamp": "2026-12-06T02:59:24.636597+00:00",
+  "uri": "ui://magistr/decision-graph.html",
+  "html_sha256": "4015d57a64138648429174836940c42173d845009e7791094d0ea0009201d0b6",
+  "html_bytes": 122583,
+  "viewports": {
+    "decision-graph-overview-light.png": {
+      "width": 1280,
+      "height": 1150
+    },
+    "decision-graph-overview-dark.png": {
+      "width": 1280,
+      "height": 1150
+    },
+    "decision-graph-selected-note-light.png": {
+      "width": 1280,
+      "height": 1174
+    },
+    "decision-graph-selected-note-dark.png": {
+      "width": 1280,
+      "height": 1174
+    },
+    "decision-graph-merged-investigation-light.png": {
+      "width": 1280,
+      "height": 1213
+    },
+    "decision-graph-merged-investigation-dark.png": {
+      "width": 1280,
+      "height": 1213
+    }
+  },
+  "images": {
+    "decision-graph-overview-light.png": "5dbfab9ccda74c9fa405895d7695ef7193095c1284d23c3dde080c4f9c598784",
+    "decision-graph-overview-dark.png": "6ad6e73ab867ad238a9e5e862d31125cbc3124a8cda87aaa32ca695367a41068",
+    "decision-graph-selected-note-light.png": "732c538ffd0d619fcec2dc4363f7991b5f40613ca6ce5592cc3e5a5a829e1dc0",
+    "decision-graph-selected-note-dark.png": "453683508fdb8d759f34643469ea00e65052d0a11dcb418bb5e22eb9e2096fde",
+    "decision-graph-merged-investigation-light.png": "0f7100b0f84d64571e343489aa5c7bd03fd00dcc74abf1317b68791384f4e52a",
+    "decision-graph-merged-investigation-dark.png": "2654ef69e45c9e275185d7bd0000c347b0c21ee55e20678e5fcb42177c365d8e"
+  },
+  "checks": {
+    "static_sandbox": true,
+    "zero_network_and_storage": true,
+    "read_only_native_view": true,
+    "decision_graph_handshake_and_reconciliation": true,
+    "decision_graph_lanes_and_svg_geometry": true,
+    "decision_graph_detail_and_zero_prose_inference": true,
+    "decision_graph_pinned_filter_and_show_in_graph": true,
+    "decision_graph_search_and_refresh_invalidation": true,
+    "decision_graph_dual_surface_fallback": true,
+    "decision_graph_1000_note_scale_and_keyboard": true,
+    "decision_graph_theme_contrast_and_bounds": true
+  },
+  "passed": true
+}

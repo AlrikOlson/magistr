@@ -35,7 +35,7 @@ const MAX_PROGRESS_DESC_CHARS: usize = 280;
 const MAX_PROGRESS_RESULT_CHARS: usize = 240;
 const MAX_PROGRESS_FILES: usize = 8;
 const MAX_ARTIFACT_DESC_CHARS: usize = 160;
-const APP_ENTRYPOINT_TOOLS: &[&str] = &["plan_status"];
+const APP_ENTRYPOINT_TOOLS: &[&str] = &["plan_status", "decision_log"];
 
 /// Owns capability detection, tool metadata decoration, and `ui://` HTML view
 /// resources for MCP Apps hosts.
@@ -58,6 +58,8 @@ impl AppViews {
     pub const STEP_RECEIPT_URI: &str = "ui://magistr/step-receipt.html";
     /// Resource URI for the full-page Magistr plan board view.
     pub const PLAN_BOARD_URI: &str = "ui://magistr/plan-board.html";
+    /// Resource URI for the full-page Magistr decision graph view.
+    pub const DECISION_GRAPH_URI: &str = "ui://magistr/decision-graph.html";
     /// Tool result `_meta` key carrying the bounded finished-step receipt snapshot.
     pub const STEP_RECEIPT_META_KEY: &str = "magistr/stepReceipt";
     /// Maximum byte size allowed for a stored `CallToolResult`.
@@ -113,8 +115,8 @@ impl AppViews {
     }
 
     /// Attach MCP App view metadata to `context`, `magistr_context`,
-    /// `check_step`, `finish_step`, and `plan_status`, leaving all other tools
-    /// untouched.
+    /// `check_step`, `finish_step`, `plan_status`, and `decision_log`, leaving
+    /// all other tools untouched.
     pub fn decorate_tools(tools: &mut [Tool]) {
         for tool in tools {
             let binding = match tool.name.as_ref() {
@@ -127,6 +129,10 @@ impl AppViews {
                 "plan_status" => Some((
                     Self::PLAN_BOARD_URI,
                     Some(serde_json::json!([{ "type": "global", "title": "Magistr Plan" }])),
+                )),
+                "decision_log" => Some((
+                    Self::DECISION_GRAPH_URI,
+                    Some(serde_json::json!([{ "type": "global", "title": "Magistr Decisions" }])),
                 )),
                 _ => None,
             };
@@ -173,6 +179,11 @@ impl AppViews {
                 "Magistr Plan Board",
                 "Full-page plan board grouped by feature with readiness, blockers, and task details.",
             ),
+            ui_resource(
+                Self::DECISION_GRAPH_URI,
+                "Magistr Decisions",
+                "Full-page decision graph showing notes, investigations, dependencies, and linked tasks.",
+            ),
         ]
     }
 
@@ -203,6 +214,10 @@ impl AppViews {
                 include_str!("views/step-receipt.html"),
             ),
             (Self::PLAN_BOARD_URI, include_str!("views/plan-board.html")),
+            (
+                Self::DECISION_GRAPH_URI,
+                include_str!("views/decision-graph.html"),
+            ),
         ]
     }
 

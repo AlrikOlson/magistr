@@ -1,0 +1,2939 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Magistr Decisions</title>
+<style>
+:root{
+  color-scheme:light;
+  --color-background-primary:#fcfaf5;--color-background-secondary:#f1eee6;--color-background-tertiary:#e7e3d9;
+  --color-text-primary:#29272e;--color-text-secondary:#534d5d;--color-text-tertiary:#655f70;
+  --color-text-success:#1d5c40;--color-text-danger:#9e2241;--color-text-warning:#744f08;
+  --color-border-primary:#c9c2b6;--color-border-secondary:#ded8cc;--color-ring-primary:#58409b;
+  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --lane-0:#58409b;--lane-1:#0b6e68;--lane-2:#9a4c08;--lane-3:#1d5c9e;--lane-4:#9e2241;--lane-5:#6d28d9;
+  --pin-accent:#9a5b00;
+}
+[data-theme="dark"]{
+  color-scheme:dark;
+  --color-background-primary:#131419;--color-background-secondary:#1c1e26;--color-background-tertiary:#292c38;
+  --color-text-primary:#f5f3ee;--color-text-secondary:#c1c3cf;--color-text-tertiary:#9ea1b2;
+  --color-text-success:#9fe0bc;--color-text-danger:#ffb4c2;--color-text-warning:#f0ce8b;
+  --color-border-primary:#45495c;--color-border-secondary:#2e3240;--color-ring-primary:#c4b7ff;
+  --lane-0:#c4b7ff;--lane-1:#5eead4;--lane-2:#f6ad55;--lane-3:#7dd3fc;--lane-4:#fda4af;--lane-5:#d8b4fe;
+  --pin-accent:#f6c46a;
+}
+@media(prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --color-background-primary:#131419;--color-background-secondary:#1c1e26;--color-background-tertiary:#292c38;
+    --color-text-primary:#f5f3ee;--color-text-secondary:#c1c3cf;--color-text-tertiary:#9ea1b2;
+    --color-text-success:#9fe0bc;--color-text-danger:#ffb4c2;--color-text-warning:#f0ce8b;
+    --color-border-primary:#45495c;--color-border-secondary:#2e3240;--color-ring-primary:#c4b7ff;
+    --lane-0:#c4b7ff;--lane-1:#5eead4;--lane-2:#f6ad55;--lane-3:#7dd3fc;--lane-4:#fda4af;--lane-5:#d8b4fe;
+    --pin-accent:#f6c46a;
+  }
+}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-primary);color:var(--color-text-primary);font-family:var(--font-sans);font-size:13.5px;line-height:1.45;overflow-x:hidden;-webkit-font-smoothing:antialiased}
+:focus-visible{outline:2px solid var(--color-ring-primary);outline-offset:2px}
+
+.app-shell{max-width:1440px;margin:0 auto;padding:10px;display:flex;flex-direction:column;gap:9px;min-width:0}
+.topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:2px 2px 9px;border-bottom:1px solid var(--color-border-secondary);min-width:0}
+.brand{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.page-title{margin:0;font-size:17px;font-weight:700;letter-spacing:-.015em;color:var(--color-text-primary);overflow-wrap:anywhere}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.status-meta{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--color-text-tertiary);min-width:0}
+.loading-dot{width:7px;height:7px;border-radius:50%;background:var(--color-ring-primary);display:inline-block;flex-shrink:0;animation:pulse 1.1s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+
+.btn{appearance:none;border:1px solid var(--color-border-primary);background:var(--color-background-secondary);color:var(--color-text-primary);font-family:inherit;font-size:12px;font-weight:600;line-height:1.2;padding:6px 11px;min-height:30px;border-radius:7px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0}
+.btn:hover{background:var(--color-background-tertiary)}
+.btn:active{opacity:.88}
+.btn:disabled{opacity:.5;cursor:default}
+.btn-accent{border-color:color-mix(in srgb,var(--color-ring-primary) 50%,var(--color-border-primary));background:color-mix(in srgb,var(--color-ring-primary) 13%,var(--color-background-secondary));color:var(--color-text-primary)}
+.btn-accent:hover{background:color-mix(in srgb,var(--color-ring-primary) 22%,var(--color-background-secondary))}
+.btn-subtle{min-height:26px;padding:3px 9px;font-size:11.5px}
+
+.pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:1.3;border:1px solid var(--color-border-secondary);background:var(--color-background-tertiary);color:var(--color-text-primary);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill-project{border-color:var(--color-border-primary)}
+.pill-open{border-color:color-mix(in srgb,var(--lane-1) 45%,var(--color-border-primary));background:color-mix(in srgb,var(--lane-1) 14%,var(--color-background-primary))}
+.pill-merged{border-color:color-mix(in srgb,var(--color-text-success) 45%,var(--color-border-primary));background:color-mix(in srgb,var(--color-text-success) 13%,var(--color-background-primary))}
+.pill-abandoned{border-color:color-mix(in srgb,var(--color-text-danger) 42%,var(--color-border-primary));background:color-mix(in srgb,var(--color-text-danger) 12%,var(--color-background-primary))}
+.pill-pinned{border-color:color-mix(in srgb,var(--pin-accent) 48%,var(--color-border-primary));background:color-mix(in srgb,var(--pin-accent) 14%,var(--color-background-primary))}
+.pill-revision{border-color:color-mix(in srgb,var(--color-ring-primary) 42%,var(--color-border-primary));background:color-mix(in srgb,var(--color-ring-primary) 12%,var(--color-background-primary))}
+.pill-link{border-color:color-mix(in srgb,var(--lane-3) 40%,var(--color-border-primary));background:color-mix(in srgb,var(--lane-3) 12%,var(--color-background-primary))}
+.pill-subtle{background:var(--color-background-secondary);color:var(--color-text-secondary)}
+
+.notice{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--color-text-warning) 50%,var(--color-border-primary));background:color-mix(in srgb,var(--color-text-warning) 11%,var(--color-background-secondary));color:var(--color-text-primary);font-size:12.5px}
+.notice-text{min-width:0;overflow-wrap:anywhere}
+
+.summary-strip{display:flex;flex-direction:column;gap:8px}
+.metrics-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.stat-tile{background:var(--color-background-secondary);border:1px solid var(--color-border-secondary);border-radius:8px;padding:6px 10px;display:flex;align-items:baseline;justify-content:space-between;gap:6px;min-width:0}
+.stat-value{font-size:16px;font-weight:700;line-height:1.1;color:var(--color-text-primary);font-variant-numeric:tabular-nums}
+.stat-label{font-size:11.5px;font-weight:600;color:var(--color-text-secondary)}
+
+.toolbar{background:var(--color-background-secondary);border:1px solid var(--color-border-secondary);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:7px;min-width:0}
+.toolbar-row{display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-width:0}
+.search-box{position:relative;flex:1 1 240px;display:flex;align-items:center;min-width:0}
+.search-input{width:100%;min-height:32px;padding:5px 62px 5px 10px;border-radius:7px;border:1px solid var(--color-border-primary);background:var(--color-background-primary);color:var(--color-text-primary);font-family:inherit;font-size:12.5px}
+.search-input::placeholder{color:var(--color-text-tertiary)}
+.search-clear{position:absolute;right:5px;appearance:none;border:1px solid var(--color-border-secondary);background:var(--color-background-secondary);color:var(--color-text-secondary);font-family:inherit;font-size:11px;font-weight:600;padding:2px 8px;border-radius:5px;cursor:pointer}
+.search-clear:hover{color:var(--color-text-primary);background:var(--color-background-tertiary)}
+.filter-select{min-height:32px;max-width:100%;padding:5px 9px;border-radius:7px;border:1px solid var(--color-border-primary);background:var(--color-background-primary);color:var(--color-text-primary);font-family:inherit;font-size:12.5px;font-weight:500}
+.toolbar-row-sub{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:7px 12px;min-width:0}
+.filter-pills{display:flex;flex-wrap:wrap;align-items:center;gap:5px;min-width:0}
+.filter-pill{appearance:none;border:1px solid var(--color-border-secondary);background:var(--color-background-primary);color:var(--color-text-secondary);font-family:inherit;font-size:12px;font-weight:600;line-height:1.2;padding:4px 10px;min-height:26px;border-radius:999px;cursor:pointer;display:inline-flex;align-items:center;gap:0}
+.filter-pill:hover{background:var(--color-background-tertiary);color:var(--color-text-primary)}
+.filter-pill[aria-pressed="true"]{background:color-mix(in srgb,var(--color-ring-primary) 16%,var(--color-background-secondary));border-color:color-mix(in srgb,var(--color-ring-primary) 55%,var(--color-border-primary));color:var(--color-text-primary)}
+
+.legend{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:11.5px;color:var(--color-text-secondary)}
+.legend-item{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.legend-swatch{display:inline-block;width:14px;height:2.5px;border-radius:2px}
+.legend-main{background:var(--lane-0)}
+.legend-open{background:var(--lane-1)}
+.legend-merged{background:var(--lane-2)}
+.legend-abandoned{background:repeating-linear-gradient(90deg,var(--lane-3) 0 4px,transparent 4px 7px)}
+.legend-pin{width:9px;height:9px;border-radius:50%;border:2px solid var(--pin-accent);background:var(--color-background-primary)}
+
+.toolbar-meta{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;font-size:12px;color:var(--color-text-tertiary);min-width:0}
+.search-meta{color:var(--color-text-secondary);font-weight:600;overflow-wrap:anywhere}
+
+.workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;min-width:0}
+.graph-panel{background:var(--color-background-secondary);border:1px solid var(--color-border-secondary);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.graph-scroll{position:relative;width:100%;height:680px;overflow-y:auto;overflow-x:hidden;background:var(--color-background-primary);border:1px solid var(--color-border-secondary);border-radius:8px;min-width:0}
+.graph-scroll.is-expanded{height:auto;max-height:none;overflow-y:visible}
+.graph-spacer{position:relative;width:100%;min-width:0}
+.graph-window{position:absolute;left:0;right:0;top:0;min-width:0}
+.rail-svg{position:absolute;left:0;top:0;pointer-events:none;z-index:2;overflow:hidden;display:block}
+.graph-rows{position:relative;z-index:1;width:100%;min-width:0}
+
+.note-row{appearance:none;width:100%;height:64px;text-align:left;font-family:inherit;color:inherit;background:transparent;border:0;border-bottom:1px solid var(--color-border-secondary);padding:8px 12px 8px 0;cursor:pointer;display:flex;flex-direction:column;justify-content:center;gap:3px;min-width:0;position:relative}
+.note-row:last-child{border-bottom:0}
+.note-row:hover{background:color-mix(in srgb,var(--color-background-tertiary) 60%,var(--color-background-primary))}
+.note-row[aria-selected="true"]{background:color-mix(in srgb,var(--color-ring-primary) 10%,var(--color-background-primary));box-shadow:inset -3px 0 0 var(--color-ring-primary)}
+.note-row-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.note-row-left{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden}
+.note-row-right{display:flex;align-items:center;gap:6px;flex-shrink:0;font-size:11px;color:var(--color-text-tertiary);font-variant-numeric:tabular-nums}
+.note-num{font-family:var(--font-mono);font-size:12px;font-weight:700;color:var(--color-text-primary);flex-shrink:0}
+.note-purpose{font-size:12.5px;font-weight:500;color:var(--color-text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;line-height:1.3}
+.note-row[aria-selected="true"] .note-purpose{color:var(--color-text-primary)}
+
+.filtered-row{height:86px;border-bottom:1px solid var(--color-border-secondary);padding:8px 10px;display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+.filtered-row:last-child{border-bottom:0}
+.filtered-row.is-selected{background:color-mix(in srgb,var(--color-ring-primary) 10%,var(--color-background-primary));box-shadow:inset 3px 0 0 var(--color-ring-primary)}
+.filtered-row-main{appearance:none;flex:1 1 auto;min-width:0;height:100%;text-align:left;font-family:inherit;color:inherit;background:transparent;border:0;padding:0;cursor:pointer;display:flex;flex-direction:column;justify-content:center;gap:3px}
+.filtered-row-head{display:flex;align-items:center;flex-wrap:nowrap;gap:5px;min-width:0;overflow:hidden}
+.filtered-row-purpose{font-size:12.5px;font-weight:600;color:var(--color-text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.filtered-row-sub{font-size:11.5px;color:var(--color-text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.search-hit{background:color-mix(in srgb,var(--color-ring-primary) 24%,transparent);color:var(--color-text-primary);border-radius:3px;padding:0 2px;font-weight:700}
+
+.rail-line{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.rail-stop{fill:none;stroke-linecap:round}
+.rail-node{transition:r 120ms ease}
+.rail-pin-ring{fill:none;stroke:var(--pin-accent);stroke-width:1.8}
+.rail-select-ring{fill:none;stroke:var(--color-ring-primary);stroke-width:2}
+
+.detail-pane{background:var(--color-background-secondary);border:1px solid var(--color-border-primary);border-radius:10px;padding:11px 13px;display:flex;flex-direction:column;gap:9px;min-width:0}
+.detail-empty{margin:0;padding:24px 12px;text-align:center;font-size:13px;color:var(--color-text-tertiary)}
+.detail-content{display:flex;flex-direction:column;gap:9px;min-width:0}
+.detail-head{display:flex;flex-direction:column;gap:6px;padding-bottom:8px;border-bottom:1px solid var(--color-border-secondary);min-width:0}
+.detail-head-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;min-width:0}
+.detail-num-group{display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-width:0}
+.detail-num{font-family:var(--font-mono);font-size:16px;font-weight:700;color:var(--color-text-primary)}
+.detail-time{font-size:11.5px;color:var(--color-text-tertiary);font-variant-numeric:tabular-nums}
+.detail-badges{display:flex;flex-wrap:wrap;align-items:center;gap:5px;min-width:0}
+
+.crosslog-box{padding:7px 9px;border-radius:7px;border:1px solid var(--color-border-primary);background:var(--color-background-primary);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;font-size:12px}
+.investigation-box{padding:8px 10px;border-radius:8px;border:1px solid var(--color-border-primary);background:var(--color-background-primary);display:flex;flex-direction:column;gap:5px;min-width:0}
+.investigation-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.investigation-name{font-size:12.5px;font-weight:700;color:var(--color-text-primary);overflow-wrap:anywhere}
+.investigation-jumps{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+
+.detail-body{display:flex;flex-direction:column;gap:8px;min-width:0}
+.detail-section{display:flex;flex-direction:column;gap:4px;padding-top:7px;border-top:1px solid var(--color-border-secondary);min-width:0}
+.detail-section:first-child{padding-top:0;border-top:0}
+.detail-section-title{margin:0;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-tertiary)}
+.detail-prose{margin:0;font-size:12.5px;color:var(--color-text-primary);line-height:1.42;white-space:pre-wrap;overflow-wrap:anywhere}
+.inline-code{font-family:var(--font-mono);font-size:11.5px;background:var(--color-background-primary);border:1px solid var(--color-border-secondary);border-radius:4px;padding:1px 5px}
+.facts-grid{margin:0;display:grid;grid-template-columns:minmax(90px,auto) minmax(0,1fr);gap:3px 10px;padding:6px 9px;border-radius:7px;background:var(--color-background-primary);border:1px solid var(--color-border-secondary);font-size:12px}
+.facts-grid dt{font-weight:700;color:var(--color-text-tertiary);overflow-wrap:anywhere}
+.facts-grid dd{margin:0;color:var(--color-text-primary);overflow-wrap:anywhere}
+
+.link-list{display:flex;flex-direction:column;gap:5px;min-width:0}
+.jump-btn{appearance:none;width:100%;text-align:left;font-family:inherit;color:inherit;background:var(--color-background-primary);border:1px solid var(--color-border-secondary);border-radius:7px;padding:6px 9px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.jump-btn:hover{background:var(--color-background-tertiary);border-color:var(--color-border-primary)}
+.jump-left{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 7px;min-width:0;flex:1 1 auto}
+.jump-num{font-family:var(--font-mono);font-size:12px;font-weight:700;color:var(--color-text-primary);flex-shrink:0}
+.jump-text{font-size:12px;color:var(--color-text-secondary);overflow-wrap:anywhere;min-width:0}
+.chip-btn{appearance:none;font-family:inherit;font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:999px;border:1px solid var(--color-border-primary);background:var(--color-background-secondary);color:var(--color-text-primary);cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.chip-btn:hover{background:var(--color-background-tertiary)}
+
+.linked-card{background:var(--color-background-primary);border:1px solid var(--color-border-secondary);border-radius:7px;padding:6px 9px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.linked-card-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px 8px;min-width:0}
+.linked-title{font-size:12.5px;font-weight:600;color:var(--color-text-primary);overflow-wrap:anywhere}
+.linked-meta{display:flex;flex-wrap:wrap;align-items:center;gap:5px;font-size:11.5px;color:var(--color-text-tertiary)}
+.linked-id{font-family:var(--font-mono);font-size:11px;color:var(--color-text-tertiary);background:var(--color-background-secondary);border:1px solid var(--color-border-secondary);border-radius:4px;padding:1px 5px}
+
+.empty-state{margin:0;padding:24px 16px;text-align:center;font-size:13px;color:var(--color-text-tertiary);background:var(--color-background-primary);border:1px dashed var(--color-border-primary);border-radius:8px}
+.muted-note{margin:0;font-size:12px;color:var(--color-text-tertiary);overflow-wrap:anywhere}
+.kbd-hint{font-size:11px;color:var(--color-text-tertiary)}
+
+@media(max-width:599px){
+  .filter-select{width:100%}
+}
+@media(min-width:600px){
+  .app-shell{padding:10px 16px;gap:9px}
+  .metrics-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+}
+@media(min-width:960px){
+  .workspace{grid-template-columns:minmax(0,1.3fr) minmax(380px,1fr);gap:14px}
+  .detail-pane{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <h1 class="page-title">Magistr Decisions</h1>
+      <span id="project-badge" class="pill pill-project" hidden></span>
+      <span id="log-badge" class="pill pill-subtle" hidden></span>
+    </div>
+    <div class="actions">
+      <span class="status-meta" aria-live="polite"><span id="loading-dot" class="loading-dot" hidden aria-hidden="true"></span><span id="status-text">Connecting</span></span>
+      <button id="refresh-btn" class="btn" type="button" aria-label="Refresh decision log" title="Refresh decision log (R)">Refresh</button>
+    </div>
+  </header>
+
+  <div id="notice-banner" class="notice" role="status" aria-live="polite" hidden>
+    <span id="notice-message" class="notice-text"></span>
+    <button id="notice-dismiss" class="btn btn-subtle" type="button" aria-label="Dismiss notice">Dismiss</button>
+  </div>
+
+  <section class="summary-strip" aria-label="Decision log summary">
+    <div class="metrics-grid">
+      <div class="stat-tile"><span class="stat-label">Notes</span><span id="count-notes" class="stat-value">0</span></div>
+      <div class="stat-tile"><span class="stat-label">Investigations</span><span id="count-investigations" class="stat-value">0</span></div>
+      <div class="stat-tile"><span class="stat-label">Pinned</span><span id="count-pinned" class="stat-value">0</span></div>
+      <div class="stat-tile"><span class="stat-label">Revisions</span><span id="count-revisions" class="stat-value">0</span></div>
+      <div class="stat-tile"><span class="stat-label">Linked items</span><span id="count-linked" class="stat-value">0</span></div>
+    </div>
+  </section>
+
+  <section class="toolbar" aria-label="Filter and search decisions">
+    <div class="toolbar-row">
+      <div class="search-box">
+        <input id="search-input" class="search-input" type="search" placeholder="Search questions, evidence, conclusions, or references..." aria-label="Search decision notes" autocomplete="off" spellcheck="false">
+        <button id="search-clear" class="search-clear" type="button" aria-label="Clear search" hidden>Clear</button>
+      </div>
+      <select id="thread-filter" class="filter-select" aria-label="Filter by investigation">
+        <option value="">All investigations</option>
+      </select>
+      <select id="log-filter" class="filter-select" aria-label="Select saved log" hidden></select>
+    </div>
+    <div class="toolbar-row-sub">
+      <div id="filter-pills" class="filter-pills" role="group" aria-label="Filter notes">
+        <button id="filter-all" class="filter-pill" type="button" data-filter="all" aria-pressed="true">All notes (<span id="pill-all-count">0</span>)</button>
+        <button id="filter-pinned" class="filter-pill" type="button" data-filter="pinned" aria-pressed="false">Pinned (<span id="pill-pinned-count">0</span>)</button>
+      </div>
+      <div id="graph-legend" class="legend" aria-label="Graph legend">
+        <span class="legend-item"><span class="legend-swatch legend-main" aria-hidden="true"></span>Main line</span>
+        <span class="legend-item"><span class="legend-swatch legend-open" aria-hidden="true"></span>Open</span>
+        <span class="legend-item"><span class="legend-swatch legend-merged" aria-hidden="true"></span>Merged</span>
+        <span class="legend-item"><span class="legend-swatch legend-abandoned" aria-hidden="true"></span>Abandoned</span>
+        <span class="legend-item"><span class="legend-pin" aria-hidden="true"></span>Pinned</span>
+      </div>
+    </div>
+    <div class="toolbar-meta">
+      <span id="search-meta" class="search-meta" hidden></span>
+      <span id="graph-summary">Loading decision log...</span>
+    </div>
+  </section>
+
+  <main id="workspace" class="workspace">
+    <section id="graph-panel" class="graph-panel" aria-label="Decision graph">
+      <div id="graph-scroll" class="graph-scroll is-expanded" tabindex="0" role="listbox" aria-label="Decision notes">
+        <div id="graph-spacer" class="graph-spacer">
+          <div id="graph-window" class="graph-window">
+            <svg id="rail-svg" class="rail-svg" aria-hidden="true"></svg>
+            <div id="graph-rows" class="graph-rows"></div>
+          </div>
+        </div>
+      </div>
+      <p id="graph-empty" class="empty-state" hidden>No saved decision notes yet.</p>
+    </section>
+
+    <aside id="detail-pane" class="detail-pane" aria-label="Note details">
+      <p id="detail-empty" class="detail-empty">Select a note to inspect its question, evidence, branch connections, and linked tasks.</p>
+      <div id="detail-content" class="detail-content" hidden>
+        <div class="detail-head">
+          <div class="detail-head-top">
+            <div class="detail-num-group">
+              <span id="detail-note-number" class="detail-num" data-testid="detail-note-number"></span>
+              <span id="detail-timestamp" class="detail-time"></span>
+            </div>
+            <div id="detail-badges" class="detail-badges"></div>
+          </div>
+          <div id="detail-crosslog" class="crosslog-box" hidden></div>
+          <div id="detail-investigation-box" class="investigation-box" hidden></div>
+        </div>
+        <div id="detail-body" class="detail-body"></div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  const MAX_IN_FLIGHT = 4;
+  const MAX_GET_IDS = 20;
+  const INIT_ID = 1;
+  const ROW_HEIGHT = 64;
+  const FILTER_ROW_HEIGHT = 86;
+  const OVERSCAN = 6;
+  const RAIL_PAD = 20;
+  const LANE_STEP = 22;
+  const SEARCH_DEBOUNCE_MS = 160;
+  const RENDER_THROTTLE_MS = 70;
+  const EXPAND_ROW_CAP = 20;
+  const SVG_NS = "http:" + String.fromCharCode(47, 47) + "www.w3.org/2000/svg";
+  const ALLOWED_OPS = new Set([
+    "decision_log",
+    "decision_logs",
+    "decision_get",
+    "decision_search",
+    "run_status",
+    "plan_status",
+    "plan_get"
+  ]);
+  const LANE_COLORS = [
+    "var(--lane-0)",
+    "var(--lane-1)",
+    "var(--lane-2)",
+    "var(--lane-3)",
+    "var(--lane-4)",
+    "var(--lane-5)"
+  ];
+
+  const state = {
+    initialized: false,
+    hostBusy: false,
+    surface: "auto",
+    inFlight: 0,
+    nextRpcId: 2,
+    queue: [],
+    pending: new Map(),
+    appliedHostVars: new Set(),
+
+    projectId: "",
+    currentLogId: "",
+    logCompleted: false,
+    availableLogs: [],
+    hasLogData: false,
+    logMissing: false,
+    loadStarted: false,
+    lastUpdated: null,
+    notice: null,
+
+    notesByNumber: new Map(),
+    orderedNotes: [],
+    rowIndexByNote: new Map(),
+    threadsById: new Map(),
+    threadsFromNote: new Map(),
+    referencedByNote: new Map(),
+    maxLane: 0,
+    railWidth: 46,
+    extraNotesByNumber: new Map(),
+
+    stepsById: new Map(),
+    decisionRefsByNote: new Map(),
+    decisionRefsByThread: new Map(),
+    tasksById: new Map(),
+    tasksByNote: new Map(),
+    hydratedTaskIds: new Set(),
+    inFlightTaskIds: new Set(),
+    unknownTaskIds: new Set(),
+    attemptedDirectTaskIds: new Set(),
+
+    filterMode: "all",
+    threadFilter: "",
+    searchQuery: "",
+    searchResults: null,
+    searchMatchesByNumber: new Map(),
+    selectedNoteNumber: null,
+
+    loadEpoch: 0,
+    searchEpoch: 0,
+    searchTimer: 0,
+    renderTimer: 0,
+    renderRaf: 0,
+    lastRenderAt: 0,
+    lastRenderedSignature: ""
+  };
+
+  const $ = function (id) { return document.getElementById(id); };
+  const el = {
+    projectBadge: $("project-badge"),
+    logBadge: $("log-badge"),
+    loadingDot: $("loading-dot"),
+    statusText: $("status-text"),
+    refreshBtn: $("refresh-btn"),
+    noticeBanner: $("notice-banner"),
+    noticeMessage: $("notice-message"),
+    noticeDismiss: $("notice-dismiss"),
+    countNotes: $("count-notes"),
+    countInvestigations: $("count-investigations"),
+    countPinned: $("count-pinned"),
+    countRevisions: $("count-revisions"),
+    countLinked: $("count-linked"),
+    searchInput: $("search-input"),
+    searchClear: $("search-clear"),
+    threadFilter: $("thread-filter"),
+    logFilter: $("log-filter"),
+    filterAll: $("filter-all"),
+    filterPinned: $("filter-pinned"),
+    pillAllCount: $("pill-all-count"),
+    pillPinnedCount: $("pill-pinned-count"),
+    searchMeta: $("search-meta"),
+    graphSummary: $("graph-summary"),
+    graphScroll: $("graph-scroll"),
+    graphSpacer: $("graph-spacer"),
+    graphWindow: $("graph-window"),
+    railSvg: $("rail-svg"),
+    graphRows: $("graph-rows"),
+    graphEmpty: $("graph-empty"),
+    detailPane: $("detail-pane"),
+    detailEmpty: $("detail-empty"),
+    detailContent: $("detail-content"),
+    detailNoteNumber: $("detail-note-number"),
+    detailTimestamp: $("detail-timestamp"),
+    detailBadges: $("detail-badges"),
+    detailCrosslog: $("detail-crosslog"),
+    detailInvestigationBox: $("detail-investigation-box"),
+    detailBody: $("detail-body")
+  };
+
+  function isObj(v) { return Boolean(v) && typeof v === "object" && !Array.isArray(v); }
+  function postToHost(p) { window.parent.postMessage(p, "*"); }
+  function clearNode(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function makeNode(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+  }
+  function makePill(text, cls) { return makeNode("span", "pill" + (cls ? " " + cls : ""), text); }
+  function makeSvg(tag, attrs) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        if (attrs[k] !== undefined && attrs[k] !== null) {
+          node.setAttribute(k, String(attrs[k]));
+        }
+      });
+    }
+    return node;
+  }
+  function nextTick() { return new Promise(function (resolve) { setTimeout(resolve, 0); }); }
+
+  function fmtTime(d) {
+    try { return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
+    catch (_) { return "just now"; }
+  }
+
+  function fmtTimestamp(ts) {
+    if (typeof ts !== "string" || !ts.trim()) return "";
+    const raw = ts.trim();
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) {
+      const pad = function (v) { return v < 10 ? "0" + v : String(v); };
+      return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) +
+        " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()) + " UTC";
+    }
+    return raw.length >= 16 ? raw.slice(0, 16).replace("T", " ") : raw;
+  }
+
+  function fmtThreadStatus(thread) {
+    if (!thread) return "";
+    const st = typeof thread.status === "string" ? thread.status.toLowerCase() : "open";
+    if (st === "merged") {
+      return thread.merged_into != null ? "Merged into #" + thread.merged_into : "Merged";
+    }
+    if (st === "abandoned") return "Abandoned";
+    return "Open";
+  }
+
+  function threadPillClass(thread) {
+    if (!thread) return "";
+    const st = typeof thread.status === "string" ? thread.status.toLowerCase() : "open";
+    if (st === "merged") return "pill-merged";
+    if (st === "abandoned") return "pill-abandoned";
+    return "pill-open";
+  }
+
+  function fmtRelationLabel(rel) {
+    if (typeof rel !== "string" || !rel.trim()) return "Related";
+    const r = rel.trim().toLowerCase();
+    if (r === "supports") return "Supports";
+    if (r === "refutes") return "Refutes";
+    if (r === "depends_on") return "Depends on";
+    return "Related";
+  }
+
+  function fmtMatchedField(field) {
+    if (typeof field !== "string" || !field.trim()) return "Note";
+    const f = field.trim().toLowerCase();
+    if (f === "purpose") return "Question";
+    if (f === "context") return "Context";
+    if (f === "thought") return "Evidence";
+    if (f === "outcome") return "Conclusion";
+    if (f === "rationale") return "Rationale";
+    if (f === "next_action") return "Next action";
+    if (f === "run_ref") return "Execution link";
+    return "Note";
+  }
+
+  function fmtTaskStatus(status) {
+    if (typeof status !== "string" || !status.trim()) return "Task";
+    const s = status.trim().toLowerCase();
+    if (s === "to_do") return "To do";
+    if (s === "in_progress") return "In progress";
+    if (s === "waiting") return "Waiting";
+    if (s === "done") return "Done";
+    if (s === "idea") return "Idea";
+    if (s === "retired") return "Retired";
+    return "Task";
+  }
+
+  function fmtStepStatus(status) {
+    if (typeof status !== "string" || !status.trim()) return "Step";
+    const s = status.trim().toLowerCase();
+    if (s === "planned") return "Planned";
+    if (s === "active") return "Active";
+    if (s === "waiting") return "Waiting";
+    if (s === "done") return "Done";
+    if (s === "skipped") return "Skipped";
+    return "Step";
+  }
+
+  function laneColor(lane) {
+    const idx = ((lane % LANE_COLORS.length) + LANE_COLORS.length) % LANE_COLORS.length;
+    return LANE_COLORS[idx];
+  }
+
+  function setSurfaceFromToolName(name) {
+    if (name === "context" || name === "execute") state.surface = "execute";
+    else if (name === "magistr_context" || name === "plan_status" || name === "plan_get") state.surface = "direct";
+  }
+
+  function isExecuteUnknownError(errOrMsg) {
+    if (!errOrMsg) return false;
+    let code = null;
+    let text = "";
+    if (typeof errOrMsg === "string") text = errOrMsg;
+    else if (isObj(errOrMsg) || errOrMsg instanceof Error) {
+      if (typeof errOrMsg.code === "number") code = errOrMsg.code;
+      if (typeof errOrMsg.message === "string") text = errOrMsg.message;
+      if (isObj(errOrMsg.error)) {
+        if (code === null && typeof errOrMsg.error.code === "number") code = errOrMsg.error.code;
+        if (!text && typeof errOrMsg.error.message === "string") text = errOrMsg.error.message;
+      }
+    }
+    if (code === -32601) return true;
+    const lower = text.toLowerCase();
+    return lower.indexOf("unknown tool") !== -1 ||
+      lower.indexOf("unknown operation") !== -1 ||
+      lower.indexOf("unknown method") !== -1 ||
+      lower.indexOf("method not found") !== -1;
+  }
+
+  function isUseExecuteError(errOrMsg) {
+    if (!errOrMsg) return false;
+    let text = "";
+    if (typeof errOrMsg === "string") text = errOrMsg;
+    else if (isObj(errOrMsg) || errOrMsg instanceof Error) {
+      if (typeof errOrMsg.message === "string") text = errOrMsg.message;
+      if (!text && isObj(errOrMsg.error) && typeof errOrMsg.error.message === "string") text = errOrMsg.error.message;
+    }
+    const lower = text.toLowerCase();
+    return lower.indexOf("use execute") !== -1 || lower.indexOf("discovered operations") !== -1;
+  }
+
+  function mapFailureCode(code) {
+    if (typeof code !== "string" || !code.trim()) return "";
+    const c = code.trim().toLowerCase();
+    if (c === "cancelled") return "Decision query was cancelled.";
+    if (c === "operation_limit") return "Decision query stopped before finishing.";
+    if (c === "receipt_limit") return "Decision response was too large to display.";
+    if (c === "sandbox_failed") return "Decision query could not run.";
+    if (c === "invalid_operation") return "Decision query requested an unavailable action.";
+    if (c === "operation_failed") return "A decision query failed.";
+    if (c === "invalid_program_result") return "Decision query returned an unreadable response.";
+    if (c === "source_unavailable") return "Decision log is currently unavailable.";
+    if (c === "note_not_found") return "That decision note could not be found.";
+    if (c === "invalid_args") return "Decision query used an invalid parameter.";
+    return "Decision query did not complete.";
+  }
+
+  function plainErrorText(raw, depth) {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (trimmed[0] === "{" || trimmed[0] === "[") {
+      if ((depth || 0) < 2) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (isObj(parsed)) return extractErrorFromObject(parsed, (depth || 0) + 1);
+        } catch (_) {}
+      }
+      return "";
+    }
+    if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(trimmed)) {
+      return mapFailureCode(trimmed);
+    }
+    return trimmed;
+  }
+
+  function isBoilerplateStopMessage(text) {
+    if (typeof text !== "string") return false;
+    const lower = text.toLowerCase();
+    return lower.indexOf("stopped after this response") !== -1 ||
+      lower.indexOf("replay the script") !== -1;
+  }
+
+  function normalizeLogId(raw) {
+    if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      return trimmed ? trimmed : null;
+    }
+    return null;
+  }
+
+  function extractErrorFromObject(obj, depth) {
+    if (!isObj(obj)) return "";
+    const d = depth || 0;
+    if (Array.isArray(obj.receipts) && obj.receipts.length > 0 && d < 3) {
+      let failedRec = null;
+      for (let i = 0; i < obj.receipts.length; i += 1) {
+        if (isObj(obj.receipts[i]) && obj.receipts[i].failed === true) {
+          failedRec = obj.receipts[i];
+          break;
+        }
+      }
+      if (!failedRec && (!isObj(obj.failure) || obj.failure.code === "operation_failed")) {
+        const lastRec = obj.receipts[obj.receipts.length - 1];
+        if (isObj(lastRec)) failedRec = lastRec;
+      }
+      if (failedRec) {
+        let recErr = "";
+        if (isObj(failedRec.result)) {
+          recErr = extractErrorFromObject(failedRec.result, d + 1);
+        } else if (typeof failedRec.result === "string") {
+          recErr = plainErrorText(failedRec.result, d + 1);
+        }
+        if (recErr && !isBoilerplateStopMessage(recErr)) return recErr;
+      }
+    }
+    if (isObj(obj.failure)) {
+      const fm = plainErrorText(obj.failure.message, d);
+      if (fm && !(obj.failure.code === "operation_failed" && isBoilerplateStopMessage(fm))) {
+        return fm;
+      }
+    }
+    if (isObj(obj.stopped)) {
+      const sm = plainErrorText(obj.stopped.message, d);
+      if (sm && !isBoilerplateStopMessage(sm)) return sm;
+    }
+    if (typeof obj.error_kind === "string") {
+      const msgText = plainErrorText(obj.message, d);
+      if (msgText) return msgText;
+      return mapFailureCode(obj.error_kind);
+    }
+    const msg = plainErrorText(obj.message, d);
+    if (msg) return msg;
+    if (isObj(obj.error)) {
+      const em = plainErrorText(obj.error.message, d);
+      if (em) return em;
+    }
+    if (Array.isArray(obj.content)) {
+      for (let i = 0; i < obj.content.length; i += 1) {
+        const item = obj.content[i];
+        if (isObj(item) && item.type === "text" && typeof item.text === "string") {
+          const ct = plainErrorText(item.text, d + 1);
+          if (ct) return ct;
+        }
+      }
+    }
+    if (isObj(obj.failure) && typeof obj.failure.code === "string") {
+      return mapFailureCode(obj.failure.code);
+    }
+    return "";
+  }
+
+  function formatNoticeError(msg) {
+    let clean = plainErrorText(msg, 0);
+    if (!clean || isBoilerplateStopMessage(clean)) {
+      clean = "Decision query did not complete";
+    }
+    clean = clean.replace(/[.!?]+$/, "");
+    if (state.hasLogData) return clean + ". Showing the last loaded log.";
+    return clean + ".";
+  }
+
+  function showNotice(msg) {
+    state.notice = msg;
+    el.noticeMessage.textContent = msg;
+    el.noticeBanner.hidden = false;
+  }
+
+  function clearNotice() {
+    state.notice = null;
+    el.noticeBanner.hidden = true;
+    el.noticeMessage.textContent = "";
+  }
+
+  function updateLoadingUI() {
+    const busy = state.hostBusy || state.inFlight > 0 || state.queue.length > 0;
+    el.loadingDot.hidden = !busy;
+    if (busy) {
+      el.statusText.textContent = "Loading...";
+    } else if (state.lastUpdated) {
+      el.statusText.textContent = "Updated " + state.lastUpdated;
+    } else if (state.initialized) {
+      el.statusText.textContent = "Ready";
+    } else {
+      el.statusText.textContent = "Connecting";
+    }
+  }
+
+  function applyHostContext(ctx) {
+    if (!isObj(ctx)) return;
+    if (isObj(ctx.toolInfo) && isObj(ctx.toolInfo.tool)) {
+      setSurfaceFromToolName(ctx.toolInfo.tool.name);
+    }
+    const root = document.documentElement;
+    const prevTheme = root.getAttribute("data-theme");
+    if (ctx.theme === "light" || ctx.theme === "dark") {
+      root.setAttribute("data-theme", ctx.theme);
+    }
+    const hasStyles = isObj(ctx.styles) && isObj(ctx.styles.variables);
+    if (hasStyles) {
+      const nextVars = ctx.styles.variables;
+      state.appliedHostVars.forEach(function (k) {
+        if (!(k in nextVars)) {
+          root.style.removeProperty(k);
+          state.appliedHostVars.delete(k);
+        }
+      });
+      Object.keys(nextVars).forEach(function (k) {
+        const val = nextVars[k];
+        if (k.indexOf("--") === 0 && typeof val === "string" && val.trim()) {
+          root.style.setProperty(k, val);
+          state.appliedHostVars.add(k);
+        }
+      });
+    } else if (ctx.theme && ctx.theme !== prevTheme) {
+      state.appliedHostVars.forEach(function (k) { root.style.removeProperty(k); });
+      state.appliedHostVars.clear();
+    }
+  }
+
+  function isLogObject(o) {
+    return isObj(o) && Array.isArray(o.notes) && typeof o.completed === "boolean";
+  }
+
+  function isObservedLog(o) {
+    return isObj(o) && ("value" in o) && isObj(o.source) && (o.value === null || isLogObject(o.value));
+  }
+
+  function isObservedLogsList(o) {
+    return isObj(o) && Array.isArray(o.value) && isObj(o.source);
+  }
+
+  function isSearchOutput(o) {
+    return isObj(o) && typeof o.query === "string" && Array.isArray(o.matches);
+  }
+
+  function isSingleNote(o) {
+    return isObj(o) && typeof o.note === "number" && typeof o.purpose === "string";
+  }
+
+  function isRunStatus(o) {
+    return isObj(o) && Array.isArray(o.decision_refs) && (Array.isArray(o.step_list) || Array.isArray(o.steps) || isObj(o.steps));
+  }
+
+  function isPlanStatus(o) {
+    return isObj(o) && isObj(o.counts) && Array.isArray(o.tasks);
+  }
+
+  function isPlanGet(o) {
+    return isObj(o) && Array.isArray(o.records);
+  }
+
+  function isContextPayload(o) {
+    if (!isObj(o) || isLogObject(o) || isObservedLog(o) || isPlanStatus(o) || isRunStatus(o) || o.ok === false || isObj(o.failure) || isObj(o.stopped)) {
+      return false;
+    }
+    return typeof o.phase === "string" || typeof o.cycle === "string" || typeof o.phase_cycle === "string" ||
+      (typeof o.project_id === "string" && (typeof o.version === "number" || Array.isArray(o.checks)));
+  }
+
+  function classifyPayload(val) {
+    if (isObservedLog(val)) return { ok: true, kind: "decision_log", data: val.value };
+    if (isLogObject(val)) return { ok: true, kind: "decision_log", data: val };
+    if (isObj(val) && Array.isArray(val.notes)) return { ok: true, kind: "decision_log", data: val };
+    if (isObservedLogsList(val)) return { ok: true, kind: "decision_logs", data: val.value };
+    if (Array.isArray(val)) return { ok: true, kind: "decision_logs", data: val };
+    if (isSearchOutput(val)) return { ok: true, kind: "decision_search", data: val };
+    if (isRunStatus(val)) return { ok: true, kind: "run_status", data: val };
+    if (isPlanStatus(val)) return { ok: true, kind: "plan_status", data: val };
+    if (isPlanGet(val)) return { ok: true, kind: "plan_get", data: val };
+    if (isSingleNote(val)) return { ok: true, kind: "decision_get", data: val };
+    if (isContextPayload(val)) return { ok: true, kind: "context", data: val };
+    return null;
+  }
+
+  function extractInnerPayload(raw) {
+    if (!isObj(raw)) return { ok: false, error: "Received an unreadable decision response." };
+    if (raw.ok === false) {
+      const msg = extractErrorFromObject(raw, 0) || "Decision query did not complete.";
+      return { ok: false, error: msg };
+    }
+    if (Array.isArray(raw.receipts)) {
+      for (let i = 0; i < raw.receipts.length; i += 1) {
+        const r = raw.receipts[i];
+        if (isObj(r) && r.failed === true) {
+          const rMsg = isObj(r.result) ? extractErrorFromObject(r.result, 0) : "";
+          return { ok: false, error: rMsg || "A decision query failed." };
+        }
+      }
+      if ("value" in raw) {
+        const cVal = classifyPayload(raw.value);
+        if (cVal) return cVal;
+      }
+      for (let j = raw.receipts.length - 1; j >= 0; j -= 1) {
+        const rec = raw.receipts[j];
+        if (!isObj(rec)) continue;
+        const cRec = classifyPayload(rec.result);
+        if (cRec) return cRec;
+      }
+    }
+    const direct = classifyPayload(raw);
+    if (direct) return direct;
+    if (isObj(raw.value)) {
+      const inner = classifyPayload(raw.value);
+      if (inner) return inner;
+    }
+    const logCand = raw.decision_log || raw.log;
+    if (logCand !== undefined) {
+      const cLog = classifyPayload(logCand);
+      if (cLog) return cLog;
+    }
+    return { ok: false, error: "Received an incomplete decision update." };
+  }
+
+  function parseToolResultPayload(result) {
+    if (!isObj(result)) return { ok: false, error: "Decision tool returned no result." };
+    if (result.isError === true) {
+      let text = "";
+      if (Array.isArray(result.content)) {
+        for (let i = 0; i < result.content.length; i += 1) {
+          const item = result.content[i];
+          if (isObj(item) && item.type === "text" && typeof item.text === "string" && item.text.trim()) {
+            text = item.text.trim();
+            break;
+          }
+        }
+      }
+      if (text) {
+        if (text[0] === "{" || text[0] === "[") {
+          try {
+            const obj = JSON.parse(text);
+            if (isObj(obj)) {
+              const code = typeof obj.code === "number" ? obj.code : (isObj(obj.error) && typeof obj.error.code === "number" ? obj.error.code : undefined);
+              const extracted = extractErrorFromObject(obj, 0);
+              return { ok: false, error: extracted || "Decision query did not complete.", code: code };
+            }
+          } catch (_) {}
+          return { ok: false, error: "Decision query did not complete." };
+        }
+        return { ok: false, error: plainErrorText(text, 0) || "Decision query did not complete." };
+      }
+      if (isObj(result.structuredContent)) {
+        const extracted = extractErrorFromObject(result.structuredContent, 0);
+        return { ok: false, error: extracted || "Decision query did not complete." };
+      }
+      return { ok: false, error: "Decision query failed." };
+    }
+
+    let raw = null;
+    if (isObj(result.structuredContent)) raw = result.structuredContent;
+    else if (Array.isArray(result.content)) {
+      for (let i = 0; i < result.content.length; i += 1) {
+        const item = result.content[i];
+        if (isObj(item) && item.type === "text" && typeof item.text === "string") {
+          try { raw = JSON.parse(item.text); }
+          catch (_) { return { ok: false, error: "Decision response could not be read." }; }
+          break;
+        }
+      }
+    }
+    return extractInnerPayload(raw);
+  }
+
+  function drainQueue() {
+    while (state.inFlight < MAX_IN_FLIGHT && state.queue.length > 0) {
+      const job = state.queue.shift();
+      const id = state.nextRpcId++;
+      state.inFlight += 1;
+      state.pending.set(id, job);
+      updateLoadingUI();
+      try {
+        postToHost({
+          jsonrpc: "2.0",
+          id: id,
+          method: "tools/call",
+          params: { name: job.name, arguments: job.args }
+        });
+      } catch (_) {
+        state.pending.delete(id);
+        state.inFlight = Math.max(0, state.inFlight - 1);
+        updateLoadingUI();
+        if (!job.suppressNotice) showNotice("Could not send decision request.");
+        job.reject(new Error("Could not send decision request."));
+      }
+    }
+  }
+
+  function callServerTool(name, args, opts) {
+    const options = isObj(opts) ? opts : {};
+    return new Promise(function (resolve, reject) {
+      const job = {
+        name: String(name),
+        args: isObj(args) ? args : {},
+        suppressNotice: Boolean(options.suppressNotice),
+        resolve: resolve,
+        reject: reject
+      };
+      if (options.priority) state.queue.unshift(job);
+      else state.queue.push(job);
+      drainQueue();
+    });
+  }
+
+  function handleToolResponse(id, msg) {
+    const job = state.pending.get(id);
+    if (!job) return;
+    state.pending.delete(id);
+    state.inFlight = Math.max(0, state.inFlight - 1);
+    drainQueue();
+    updateLoadingUI();
+
+    if (msg.error) {
+      const rawMsg = isObj(msg.error) && typeof msg.error.message === "string" && msg.error.message.trim()
+        ? msg.error.message.trim()
+        : "Decision request returned an error.";
+      const err = new Error(rawMsg);
+      if (isObj(msg.error) && typeof msg.error.code === "number") err.code = msg.error.code;
+      if (!job.suppressNotice && !isExecuteUnknownError(err) && !isUseExecuteError(err)) {
+        showNotice(formatNoticeError(rawMsg));
+      }
+      job.reject(err);
+      return;
+    }
+
+    const parsed = parseToolResultPayload(msg.result);
+    if (!parsed.ok) {
+      const err = new Error(parsed.error);
+      if (parsed.code !== undefined) err.code = parsed.code;
+      if (!job.suppressNotice && !isExecuteUnknownError(err) && !isUseExecuteError(err)) {
+        showNotice(formatNoticeError(parsed.error));
+      }
+      job.reject(err);
+      return;
+    }
+    job.resolve(parsed);
+  }
+
+  function buildExecuteSource(opName, cleanArgs) {
+    return "return magistr.call('" + opName + "', " + JSON.stringify(cleanArgs) + ");";
+  }
+
+  function callDecisionOrPlan(opName, args, opts) {
+    if (!ALLOWED_OPS.has(opName)) {
+      return Promise.reject(new Error("Read-only view cannot run that action."));
+    }
+    const cleanArgs = {};
+    if (isObj(args)) {
+      Object.keys(args).forEach(function (k) {
+        if (args[k] !== undefined && args[k] !== null && args[k] !== "") {
+          cleanArgs[k] = args[k];
+        }
+      });
+    }
+    const options = isObj(opts) ? opts : {};
+
+    if (state.surface === "direct") {
+      return callServerTool(opName, cleanArgs, {
+        priority: Boolean(options.priority),
+        suppressNotice: Boolean(options.suppressNotice)
+      }).then(function (parsed) {
+        clearNotice();
+        return parsed.data;
+      }).catch(function (err) {
+        if (isUseExecuteError(err)) {
+          state.surface = "execute";
+          return callServerTool("execute", { source: buildExecuteSource(opName, cleanArgs) }, options)
+            .then(function (parsed) {
+              clearNotice();
+              return parsed.data;
+            });
+        }
+        throw err;
+      });
+    }
+
+    return callServerTool("execute", { source: buildExecuteSource(opName, cleanArgs) }, {
+      priority: Boolean(options.priority),
+      suppressNotice: state.surface === "auto" || Boolean(options.suppressNotice)
+    }).then(function (parsed) {
+      if (state.surface === "auto") state.surface = "execute";
+      clearNotice();
+      return parsed.data;
+    }).catch(function (err) {
+      if (isExecuteUnknownError(err)) {
+        state.surface = "direct";
+        return callServerTool(opName, cleanArgs, {
+          priority: Boolean(options.priority),
+          suppressNotice: Boolean(options.suppressNotice)
+        }).then(function (parsed) {
+          clearNotice();
+          return parsed.data;
+        });
+      }
+      if (!options.suppressNotice) showNotice(formatNoticeError(err.message));
+      throw err;
+    });
+  }
+
+  function normalizeDeps(rawDeps) {
+    if (!Array.isArray(rawDeps)) return [];
+    const out = [];
+    for (let i = 0; i < rawDeps.length; i += 1) {
+      const d = rawDeps[i];
+      if (typeof d === "number" && Number.isFinite(d)) {
+        out.push({ note: Math.round(d), relation: "" });
+      } else if (isObj(d)) {
+        const num = typeof d.note === "number" ? d.note : (typeof d.on === "number" ? d.on : d.from);
+        if (typeof num === "number" && Number.isFinite(num)) {
+          out.push({
+            note: Math.round(num),
+            relation: typeof d.relation === "string" ? d.relation : ""
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  function mergeNoteIntoMap(rawNote, threadMeta) {
+    if (!isObj(rawNote) || typeof rawNote.note !== "number") return null;
+    const num = Math.round(rawNote.note);
+    const existing = state.notesByNumber.get(num);
+    const base = existing ? Object.assign({}, existing) : {};
+    Object.keys(rawNote).forEach(function (k) {
+      if (rawNote[k] !== undefined) base[k] = rawNote[k];
+    });
+    if (threadMeta) {
+      if (!base.thread_id && threadMeta.id) base.thread_id = threadMeta.id;
+      if (!base.thread_name && threadMeta.name) base.thread_name = threadMeta.name;
+      if (base.thread_from == null && threadMeta.from_note != null) base.thread_from = threadMeta.from_note;
+    }
+    base.note = num;
+    state.notesByNumber.set(num, base);
+    return base;
+  }
+
+  function assignThreadLanes() {
+    const threads = Array.from(state.threadsById.values());
+    threads.forEach(function (t) {
+      const rows = [];
+      t.noteNumbers.forEach(function (n) {
+        const r = state.rowIndexByNote.get(n);
+        if (r !== undefined) rows.push(r);
+      });
+      rows.sort(function (a, b) { return a - b; });
+      t.noteRows = rows;
+      t.firstBranchRow = rows.length ? rows[0] : undefined;
+      t.lastBranchRow = rows.length ? rows[rows.length - 1] : undefined;
+      t.firstBranchNote = rows.length ? state.orderedNotes[rows[0]].note : undefined;
+      t.lastBranchNote = rows.length ? state.orderedNotes[rows[rows.length - 1]].note : undefined;
+
+      const parentRow = t.from_note != null ? state.rowIndexByNote.get(t.from_note) : undefined;
+      t.parentRow = parentRow;
+      const mergeRow = (t.status === "merged" && t.merged_into != null) ? state.rowIndexByNote.get(t.merged_into) : undefined;
+      t.mergeTargetRow = mergeRow;
+
+      let startRow = t.firstBranchRow !== undefined ? t.firstBranchRow : 0;
+      if (parentRow !== undefined) {
+        startRow = t.firstBranchRow !== undefined ? Math.min(parentRow, t.firstBranchRow) : parentRow;
+      }
+      let endRow = t.lastBranchRow !== undefined ? t.lastBranchRow : startRow;
+      if (mergeRow !== undefined && mergeRow > startRow) {
+        endRow = Math.max(endRow, mergeRow);
+      }
+      t.startRow = startRow;
+      t.endRow = endRow;
+      t.lane = 1;
+    });
+
+    threads.sort(function (a, b) {
+      if (a.startRow !== b.startRow) return a.startRow - b.startRow;
+      const fa = a.firstBranchRow !== undefined ? a.firstBranchRow : a.startRow;
+      const fb = b.firstBranchRow !== undefined ? b.firstBranchRow : b.startRow;
+      if (fa !== fb) return fa - fb;
+      if (a.endRow !== b.endRow) return a.endRow - b.endRow;
+      return String(a.id).localeCompare(String(b.id));
+    });
+
+    const laneIntervals = new Map();
+    let maxLane = 0;
+    threads.forEach(function (t) {
+      let lane = 1;
+      while (true) {
+        const list = laneIntervals.get(lane) || [];
+        let collides = false;
+        for (let i = 0; i < list.length; i += 1) {
+          const ex = list[i];
+          if (!(ex.endRow < t.startRow || t.endRow < ex.startRow)) {
+            collides = true;
+            break;
+          }
+        }
+        if (!collides) {
+          t.lane = lane;
+          list.push({ startRow: t.startRow, endRow: t.endRow });
+          laneIntervals.set(lane, list);
+          if (lane > maxLane) maxLane = lane;
+          break;
+        }
+        lane += 1;
+      }
+    });
+    state.maxLane = maxLane;
+    state.railWidth = Math.max(46, RAIL_PAD * 2 + maxLane * LANE_STEP + 6);
+  }
+
+  function applyLog(logObj, opts) {
+    const options = isObj(opts) ? opts : {};
+    state.notesByNumber.clear();
+    state.orderedNotes = [];
+    state.rowIndexByNote.clear();
+    state.threadsById.clear();
+    state.threadsFromNote.clear();
+    state.referencedByNote.clear();
+    state.maxLane = 0;
+    state.railWidth = 46;
+
+    if (!logObj) {
+      state.hasLogData = true;
+      state.logMissing = true;
+      state.logCompleted = false;
+      state.lastUpdated = fmtTime(new Date());
+      if (!options.preserveSelection || state.selectedNoteNumber == null || !state.extraNotesByNumber.has(state.selectedNoteNumber)) {
+        state.selectedNoteNumber = null;
+      }
+      syncThreadFilterSelect();
+      if (el.logFilter && el.logFilter.options && el.logFilter.options.length > 0) {
+        el.logFilter.value = state.currentLogId || "";
+      }
+      renderAllImmediate();
+      return;
+    }
+
+    state.logMissing = false;
+    state.hasLogData = true;
+    state.logCompleted = Boolean(logObj.completed);
+    state.lastUpdated = fmtTime(new Date());
+    state.currentLogId = typeof logObj.log_id === "string" && logObj.log_id ? logObj.log_id : "";
+    if (isObj(logObj.metadata) && typeof logObj.metadata.project_id === "string" && logObj.metadata.project_id) {
+      state.projectId = logObj.metadata.project_id;
+    }
+
+    const rawNotes = Array.isArray(logObj.notes) ? logObj.notes : [];
+    for (let i = 0; i < rawNotes.length; i += 1) {
+      mergeNoteIntoMap(rawNotes[i], null);
+    }
+
+    const rawThreads = Array.isArray(logObj.threads) ? logObj.threads : [];
+    for (let j = 0; j < rawThreads.length; j += 1) {
+      const rt = rawThreads[j];
+      if (!isObj(rt) || typeof rt.id !== "string" || !rt.id) continue;
+      const tObj = {
+        id: rt.id,
+        name: typeof rt.name === "string" && rt.name.trim() ? rt.name.trim() : rt.id,
+        from_note: typeof rt.from_note === "number" ? Math.round(rt.from_note) : null,
+        status: typeof rt.status === "string" ? rt.status.toLowerCase() : "open",
+        created_at: typeof rt.created_at === "string" ? rt.created_at : "",
+        depth: typeof rt.depth === "number" ? rt.depth : 1,
+        merged_into: typeof rt.merged_into === "number" ? Math.round(rt.merged_into) : null,
+        noteNumbers: new Set()
+      };
+      state.threadsById.set(tObj.id, tObj);
+      const tNotes = Array.isArray(rt.notes) ? rt.notes : [];
+      for (let k = 0; k < tNotes.length; k += 1) {
+        const merged = mergeNoteIntoMap(tNotes[k], tObj);
+        if (merged) tObj.noteNumbers.add(merged.note);
+      }
+    }
+
+    state.notesByNumber.forEach(function (n) {
+      if (typeof n.thread_id === "string" && n.thread_id) {
+        let tObj = state.threadsById.get(n.thread_id);
+        if (!tObj) {
+          tObj = {
+            id: n.thread_id,
+            name: typeof n.thread_name === "string" && n.thread_name.trim() ? n.thread_name.trim() : n.thread_id,
+            from_note: typeof n.thread_from === "number" ? Math.round(n.thread_from) : null,
+            status: "open",
+            created_at: "",
+            depth: 1,
+            merged_into: null,
+            noteNumbers: new Set()
+          };
+          state.threadsById.set(tObj.id, tObj);
+        }
+        tObj.noteNumbers.add(n.note);
+      }
+    });
+
+    state.orderedNotes = Array.from(state.notesByNumber.values()).sort(function (a, b) {
+      return a.note - b.note;
+    });
+    state.orderedNotes.forEach(function (n, idx) {
+      state.rowIndexByNote.set(n.note, idx);
+      const deps = normalizeDeps(n.dependencies);
+      deps.forEach(function (dep) {
+        let rev = state.referencedByNote.get(dep.note);
+        if (!rev) {
+          rev = [];
+          state.referencedByNote.set(dep.note, rev);
+        }
+        rev.push({ note: n.note, relation: dep.relation });
+      });
+    });
+
+    state.threadsById.forEach(function (t) {
+      if (t.from_note != null) {
+        let list = state.threadsFromNote.get(t.from_note);
+        if (!list) {
+          list = [];
+          state.threadsFromNote.set(t.from_note, list);
+        }
+        list.push(t);
+      }
+    });
+
+    assignThreadLanes();
+
+    if (options.preserveSelection && state.selectedNoteNumber != null &&
+        (state.notesByNumber.has(state.selectedNoteNumber) || state.extraNotesByNumber.has(state.selectedNoteNumber))) {
+      /* keep selected note */
+    } else if (state.orderedNotes.length > 0) {
+      state.selectedNoteNumber = state.orderedNotes[0].note;
+    } else {
+      state.selectedNoteNumber = null;
+    }
+
+    syncThreadFilterSelect();
+    if (el.logFilter && el.logFilter.options && el.logFilter.options.length > 0) {
+      el.logFilter.value = state.currentLogId || "";
+    }
+    renderAllImmediate();
+  }
+
+  function applyLogsList(logs) {
+    if (!Array.isArray(logs)) return;
+    state.availableLogs = logs.filter(isObj);
+    if (state.availableLogs.length > 1) {
+      clearNode(el.logFilter);
+      state.availableLogs.forEach(function (entry, idx) {
+        const lid = typeof entry.log_id === "string" ? entry.log_id : "";
+        const count = typeof entry.note_count === "number" ? entry.note_count : 0;
+        const label = (lid ? lid : "Default log") + " (" + count + (count === 1 ? " note)" : " notes)");
+        const opt = makeNode("option", "", label);
+        opt.value = lid;
+        if (!lid && idx === 0 && !state.currentLogId) opt.selected = true;
+        else if (lid === state.currentLogId) opt.selected = true;
+        el.logFilter.appendChild(opt);
+      });
+      el.logFilter.value = state.currentLogId || "";
+      el.logFilter.hidden = false;
+    } else {
+      el.logFilter.hidden = true;
+    }
+  }
+
+  function applyRunStatus(rs) {
+    if (!isObj(rs)) return;
+    if (typeof rs.project_id === "string" && rs.project_id) state.projectId = rs.project_id;
+    state.stepsById.clear();
+    state.decisionRefsByNote.clear();
+    state.decisionRefsByThread.clear();
+
+    const stepList = Array.isArray(rs.step_list) ? rs.step_list : (Array.isArray(rs.steps) ? rs.steps : []);
+    stepList.forEach(function (st) {
+      if (isObj(st) && typeof st.id === "string" && st.id) {
+        state.stepsById.set(st.id, {
+          id: st.id,
+          title: typeof st.title === "string" && st.title ? st.title : st.id,
+          status: typeof st.status === "string" ? st.status : ""
+        });
+      }
+    });
+    if (isObj(rs.active_step) && typeof rs.active_step.id === "string" && rs.active_step.id) {
+      const existing = state.stepsById.get(rs.active_step.id) || {};
+      state.stepsById.set(rs.active_step.id, {
+        id: rs.active_step.id,
+        title: typeof rs.active_step.title === "string" && rs.active_step.title ? rs.active_step.title : (existing.title || rs.active_step.id),
+        status: typeof rs.active_step.status === "string" ? rs.active_step.status : (existing.status || "active")
+      });
+    }
+
+    const refs = Array.isArray(rs.decision_refs) ? rs.decision_refs : [];
+    refs.forEach(function (ref) {
+      if (!isObj(ref) || typeof ref.step_id !== "string" || !ref.step_id) return;
+      const rt = typeof ref.ref_type === "string" ? ref.ref_type.toLowerCase() : "";
+      if (rt === "step") {
+        const noteNum = typeof ref.value === "number" ? Math.round(ref.value) : Number(ref.value);
+        if (Number.isFinite(noteNum) && noteNum > 0) {
+          let list = state.decisionRefsByNote.get(noteNum);
+          if (!list) {
+            list = [];
+            state.decisionRefsByNote.set(noteNum, list);
+          }
+          list.push({
+            step_id: ref.step_id,
+            ref_type: "step",
+            value: noteNum,
+            progress_id: typeof ref.progress_id === "number" ? ref.progress_id : null
+          });
+        }
+      } else if (rt === "branch" && ref.value != null) {
+        const threadId = String(ref.value);
+        let list = state.decisionRefsByThread.get(threadId);
+        if (!list) {
+          list = [];
+          state.decisionRefsByThread.set(threadId, list);
+        }
+        list.push({
+          step_id: ref.step_id,
+          ref_type: "branch",
+          value: threadId,
+          progress_id: typeof ref.progress_id === "number" ? ref.progress_id : null
+        });
+      }
+    });
+    scheduleRender();
+  }
+
+  function indexPlanRecord(rec) {
+    if (!isObj(rec) || typeof rec.id !== "string" || !rec.id) return;
+    const prev = state.tasksById.get(rec.id);
+    const merged = prev ? Object.assign({}, prev, rec) : Object.assign({}, rec);
+    state.tasksById.set(rec.id, merged);
+    if (Array.isArray(rec.refs)) {
+      state.hydratedTaskIds.add(rec.id);
+      for (let i = 0; i < rec.refs.length; i += 1) {
+        const r = rec.refs[i];
+        if (typeof r !== "string") continue;
+        const m = /^decision:(\d+)$/.exec(r.trim());
+        if (!m) continue;
+        const noteNum = Number(m[1]);
+        if (!Number.isFinite(noteNum) || noteNum <= 0) continue;
+        let list = state.tasksByNote.get(noteNum);
+        if (!list) {
+          list = [];
+          state.tasksByNote.set(noteNum, list);
+        }
+        if (list.indexOf(rec.id) === -1) list.push(rec.id);
+      }
+    }
+  }
+
+  async function hydratePlanTaskBatches(ids, epoch) {
+    const unique = [];
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
+      if (typeof id === "string" && id && unique.indexOf(id) === -1 &&
+          !state.hydratedTaskIds.has(id) && !state.inFlightTaskIds.has(id) && !state.unknownTaskIds.has(id)) {
+        unique.push(id);
+      }
+    }
+    if (!unique.length) return;
+
+    unique.forEach(function (id) { state.inFlightTaskIds.add(id); });
+
+    const batches = [];
+    for (let offset = 0; offset < unique.length; offset += MAX_GET_IDS) {
+      batches.push(unique.slice(offset, offset + MAX_GET_IDS));
+    }
+
+    try {
+      for (let b = 0; b < batches.length; b += 1) {
+        if (epoch !== state.loadEpoch) return;
+        const batch = batches[b];
+        try {
+          const res = await callDecisionOrPlan("plan_get", { ids: batch }, { suppressNotice: true });
+          if (epoch !== state.loadEpoch) return;
+          if (isObj(res) && Array.isArray(res.records)) {
+            res.records.forEach(indexPlanRecord);
+          }
+          if (isObj(res) && Array.isArray(res.unknown)) {
+            res.unknown.forEach(function (u) {
+              if (typeof u === "string" && u) state.unknownTaskIds.add(u);
+            });
+          }
+          scheduleRender();
+        } catch (_) {
+        } finally {
+          batch.forEach(function (id) { state.inFlightTaskIds.delete(id); });
+        }
+        if (b + 1 < batches.length) await nextTick();
+      }
+    } finally {
+      if (epoch === state.loadEpoch) {
+        unique.forEach(function (id) { state.inFlightTaskIds.delete(id); });
+      }
+    }
+  }
+
+  async function fetchPlanStatusPages(extraArgs, expectedEpoch) {
+    const baseArgs = isObj(extraArgs) ? extraArgs : {};
+    let pageArgs = Object.assign({}, baseArgs);
+    const batchPromises = [];
+    let safetyPages = 0;
+    while (expectedEpoch === state.loadEpoch && safetyPages < 200) {
+      safetyPages += 1;
+      let page;
+      try {
+        page = await callDecisionOrPlan("plan_status", pageArgs, { suppressNotice: true });
+      } catch (_) {
+        break;
+      }
+      if (expectedEpoch !== state.loadEpoch || !isObj(page)) return;
+      if (typeof page.project_id === "string" && page.project_id && !state.projectId) {
+        state.projectId = page.project_id;
+      }
+      const batchIds = [];
+      const rows = Array.isArray(page.tasks) ? page.tasks : [];
+      const recent = Array.isArray(page.recent_done) ? page.recent_done : [];
+      rows.concat(recent).forEach(function (t) {
+        if (!isObj(t) || typeof t.id !== "string" || !t.id) return;
+        indexPlanRecord(t);
+        if (!state.hydratedTaskIds.has(t.id) &&
+            !state.inFlightTaskIds.has(t.id) &&
+            !state.unknownTaskIds.has(t.id) &&
+            batchIds.indexOf(t.id) === -1) {
+          batchIds.push(t.id);
+        }
+      });
+      if (batchIds.length) {
+        batchPromises.push(hydratePlanTaskBatches(batchIds, expectedEpoch));
+      }
+      const nextCursor = page.next_cursor || page.next_page;
+      if (!nextCursor) break;
+      if (isObj(nextCursor)) pageArgs = Object.assign({}, baseArgs, nextCursor);
+      else if (typeof nextCursor === "string") pageArgs = Object.assign({}, baseArgs, { cursor: nextCursor });
+      else break;
+      await nextTick();
+    }
+    if (batchPromises.length) {
+      await Promise.all(batchPromises);
+    }
+  }
+
+  async function loadPlanIndex(epoch) {
+    try {
+      await Promise.all([
+        fetchPlanStatusPages({}, epoch),
+        fetchPlanStatusPages({ status: "done" }, epoch),
+        fetchPlanStatusPages({ status: "retired" }, epoch)
+      ]);
+      if (epoch === state.loadEpoch) renderAllImmediate();
+    } catch (_) {
+      /* plan index enrichment is best-effort */
+    }
+  }
+
+  async function loadSecondaryData(epoch) {
+    const pLogs = callDecisionOrPlan("decision_logs", {}, { suppressNotice: true })
+      .then(function (logs) {
+        if (epoch === state.loadEpoch) applyLogsList(logs);
+      })
+      .catch(function () {});
+
+    const pRun = callDecisionOrPlan("run_status", {}, { suppressNotice: true })
+      .then(function (rs) {
+        if (epoch === state.loadEpoch) applyRunStatus(rs);
+      })
+      .catch(function () {});
+
+    const pPlan = loadPlanIndex(epoch);
+
+    await Promise.all([pLogs, pRun, pPlan]);
+    if (epoch === state.loadEpoch) {
+      state.lastUpdated = fmtTime(new Date());
+      renderAllImmediate();
+    }
+  }
+
+  function clearSecondaryCaches() {
+    state.stepsById.clear();
+    state.decisionRefsByNote.clear();
+    state.decisionRefsByThread.clear();
+    state.tasksById.clear();
+    state.tasksByNote.clear();
+    state.hydratedTaskIds.clear();
+    state.inFlightTaskIds.clear();
+    state.unknownTaskIds.clear();
+    state.attemptedDirectTaskIds.clear();
+    state.extraNotesByNumber.clear();
+  }
+
+  async function loadAll(opts) {
+    const options = isObj(opts) ? opts : {};
+    const epoch = ++state.loadEpoch;
+    const fallbackNote = isSingleNote(options.preserveExtraNote) ? options.preserveExtraNote : null;
+    clearSecondaryCaches();
+    if (fallbackNote) {
+      state.extraNotesByNumber.set(fallbackNote.note, fallbackNote);
+    }
+    if (options.initialLog !== undefined) {
+      applyLog(options.initialLog, { preserveSelection: Boolean(options.preserveSelection) });
+    } else {
+      const logArgs = state.currentLogId ? { log_id: state.currentLogId } : {};
+      try {
+        const logObj = await callDecisionOrPlan("decision_log", logArgs, { priority: true });
+        if (epoch !== state.loadEpoch) return false;
+        applyLog(logObj, { preserveSelection: Boolean(options.preserveSelection) });
+      } catch (_) {
+        if (epoch !== state.loadEpoch) return false;
+        if (!state.hasLogData) renderAllImmediate();
+        return false;
+      }
+    }
+
+    if (state.searchQuery.trim()) {
+      runSearch(state.searchQuery.trim());
+    }
+    loadSecondaryData(epoch);
+    return true;
+  }
+
+  function collectStructuredLinksForNote(note) {
+    if (!note) return [];
+    const items = [];
+    const seenTasks = new Set();
+    const seenSteps = new Map();
+    const seenMisc = new Set();
+
+    function addTaskLink(taskId, viaLabel) {
+      if (!taskId) return;
+      if (seenTasks.has(taskId)) return;
+      seenTasks.add(taskId);
+      const t = state.tasksById.get(taskId);
+      items.push({
+        kind: "task",
+        id: taskId,
+        title: t ? (t.name || t.title || taskId) : taskId,
+        subtitle: t && t.title && t.name && t.title !== t.name ? t.title : "",
+        statusLabel: t ? fmtTaskStatus(t.status) : "",
+        feature: t && t.feature ? t.feature : "",
+        via: viaLabel || ""
+      });
+    }
+
+    function addStepLink(stepId, progressId) {
+      if (!stepId) return;
+      let existing = seenSteps.get(stepId);
+      if (existing) {
+        if (progressId != null && existing.progressIds.indexOf(progressId) === -1) {
+          existing.progressIds.push(progressId);
+        }
+        return;
+      }
+      const st = state.stepsById.get(stepId);
+      existing = {
+        kind: "step",
+        id: stepId,
+        title: st ? st.title : stepId,
+        statusLabel: st ? fmtStepStatus(st.status) : "",
+        progressIds: progressId != null ? [progressId] : []
+      };
+      seenSteps.set(stepId, existing);
+      items.push(existing);
+    }
+
+    if (typeof note.run_ref === "string" && note.run_ref.trim()) {
+      const trimmed = note.run_ref.trim();
+      const colonIdx = trimmed.indexOf(":");
+      if (colonIdx > 0) {
+        const prefix = trimmed.slice(0, colonIdx).toLowerCase();
+        const value = trimmed.slice(colonIdx + 1).trim();
+        if (prefix === "task" && value) {
+          if (!state.tasksById.has(value) &&
+              !state.hydratedTaskIds.has(value) &&
+              !state.inFlightTaskIds.has(value) &&
+              !state.unknownTaskIds.has(value) &&
+              !state.attemptedDirectTaskIds.has(value) &&
+              state.loadEpoch > 0) {
+            state.attemptedDirectTaskIds.add(value);
+            hydratePlanTaskBatches([value], state.loadEpoch);
+          }
+          addTaskLink(value, "Note reference");
+        }
+        else if (prefix === "step" && value) addStepLink(value, null);
+        else if (prefix === "check" && value && !seenMisc.has("check:" + value)) {
+          seenMisc.add("check:" + value);
+          items.push({ kind: "check", id: value, title: "Check: " + value });
+        } else if (prefix === "progress" && value && !seenMisc.has("progress:" + value)) {
+          seenMisc.add("progress:" + value);
+          items.push({ kind: "progress", id: value, title: "Progress #" + value });
+        }
+      }
+    }
+
+    const noteRefs = state.decisionRefsByNote.get(note.note) || [];
+    noteRefs.forEach(function (ref) {
+      addStepLink(ref.step_id, ref.progress_id);
+    });
+
+    if (note.thread_id) {
+      const branchRefs = state.decisionRefsByThread.get(note.thread_id) || [];
+      branchRefs.forEach(function (ref) {
+        addStepLink(ref.step_id, ref.progress_id);
+      });
+    }
+
+    const planIds = state.tasksByNote.get(note.note) || [];
+    planIds.forEach(function (taskId) {
+      addTaskLink(taskId, "Plan reference");
+    });
+
+    return items;
+  }
+
+  function syncThreadFilterSelect() {
+    const prev = state.threadFilter;
+    clearNode(el.threadFilter);
+    const allOpt = makeNode("option", "", "All investigations");
+    allOpt.value = "";
+    el.threadFilter.appendChild(allOpt);
+
+    const threads = Array.from(state.threadsById.values()).sort(function (a, b) {
+      return (a.from_note || 0) - (b.from_note || 0) || a.name.localeCompare(b.name);
+    });
+    threads.forEach(function (t) {
+      const opt = makeNode("option", "", t.name + " (" + fmtThreadStatus(t) + ")");
+      opt.value = t.id;
+      el.threadFilter.appendChild(opt);
+    });
+    el.threadFilter.value = state.threadsById.has(prev) ? prev : "";
+    state.threadFilter = el.threadFilter.value;
+  }
+
+  function isFilteredMode() {
+    return state.filterMode === "pinned" || Boolean(state.threadFilter) || Boolean(state.searchQuery.trim());
+  }
+
+  function getVisibleItems() {
+    const q = state.searchQuery.trim();
+    if (q) {
+      const qLower = q.toLowerCase();
+      if (Array.isArray(state.searchResults)) {
+        return state.searchResults.filter(function (hit) {
+          const full = state.notesByNumber.get(hit.note);
+          if (state.filterMode === "pinned" && !(full && full.pinned)) return false;
+          if (state.threadFilter && hit.thread_id !== state.threadFilter && !(full && full.thread_id === state.threadFilter)) {
+            return false;
+          }
+          return true;
+        }).map(function (hit) {
+          const resolvedLogId = hit.log_id === undefined ? (state.currentLogId || null) : normalizeLogId(hit.log_id);
+          return {
+            note: hit.note,
+            purpose: hit.purpose || (state.notesByNumber.get(hit.note) && state.notesByNumber.get(hit.note).purpose) || "",
+            thread_id: hit.thread_id || null,
+            log_id: resolvedLogId,
+            logId: resolvedLogId,
+            matched_field: hit.matched_field || "",
+            excerpt: hit.excerpt || "",
+            fullNote: state.notesByNumber.get(hit.note) || null
+          };
+        });
+      }
+      return state.orderedNotes.filter(function (n) {
+        if (state.filterMode === "pinned" && !n.pinned) return false;
+        if (state.threadFilter && n.thread_id !== state.threadFilter) return false;
+        const fields = [n.purpose, n.context, n.thought, n.outcome, n.rationale, n.run_ref];
+        return fields.some(function (f) { return typeof f === "string" && f.toLowerCase().indexOf(qLower) !== -1; });
+      }).map(function (n) {
+        const resolvedLogId = n.log_id === undefined ? (state.currentLogId || null) : normalizeLogId(n.log_id);
+        return {
+          note: n.note,
+          purpose: n.purpose || "",
+          thread_id: n.thread_id || null,
+          log_id: resolvedLogId,
+          logId: resolvedLogId,
+          matched_field: "",
+          excerpt: n.outcome || "",
+          fullNote: n
+        };
+      });
+    }
+
+    if (state.filterMode === "pinned" || state.threadFilter) {
+      return state.orderedNotes.filter(function (n) {
+        if (state.filterMode === "pinned" && !n.pinned) return false;
+        if (state.threadFilter && n.thread_id !== state.threadFilter) return false;
+        return true;
+      }).map(function (n) {
+        const resolvedLogId = n.log_id === undefined ? (state.currentLogId || null) : normalizeLogId(n.log_id);
+        return {
+          note: n.note,
+          purpose: n.purpose || "",
+          thread_id: n.thread_id || null,
+          log_id: resolvedLogId,
+          logId: resolvedLogId,
+          matched_field: "",
+          excerpt: n.outcome || "",
+          fullNote: n
+        };
+      });
+    }
+
+    return state.orderedNotes;
+  }
+
+  function renderMetrics() {
+    if (state.projectId) {
+      el.projectBadge.textContent = state.projectId;
+      el.projectBadge.hidden = false;
+    } else {
+      el.projectBadge.hidden = true;
+    }
+    if (state.currentLogId) {
+      el.logBadge.textContent = state.currentLogId;
+      el.logBadge.hidden = false;
+    } else {
+      el.logBadge.hidden = true;
+    }
+
+    const total = state.orderedNotes.length;
+    const pinned = state.orderedNotes.filter(function (n) { return Boolean(n.pinned); }).length;
+    const revisions = state.orderedNotes.filter(function (n) { return n.revises_note != null; }).length;
+    const linked = state.orderedNotes.filter(function (n) { return collectStructuredLinksForNote(n).length > 0; }).length;
+
+    el.countNotes.textContent = String(total);
+    el.countInvestigations.textContent = String(state.threadsById.size);
+    el.countPinned.textContent = String(pinned);
+    el.countRevisions.textContent = String(revisions);
+    el.countLinked.textContent = String(linked);
+
+    el.pillAllCount.textContent = String(total);
+    el.pillPinnedCount.textContent = String(pinned);
+    el.filterAll.setAttribute("aria-pressed", state.filterMode === "all" ? "true" : "false");
+    el.filterPinned.setAttribute("aria-pressed", state.filterMode === "pinned" ? "true" : "false");
+    updateLoadingUI();
+  }
+
+  function renderHighlightedText(container, text, query) {
+    if (!query) {
+      container.textContent = text;
+      return;
+    }
+    const lowerText = text.toLowerCase();
+    const lowerQ = query.toLowerCase();
+    let pos = 0;
+    let idx = lowerText.indexOf(lowerQ, pos);
+    while (idx !== -1) {
+      if (idx > pos) container.appendChild(document.createTextNode(text.slice(pos, idx)));
+      const mark = makeNode("mark", "search-hit", text.slice(idx, idx + query.length));
+      container.appendChild(mark);
+      pos = idx + query.length;
+      idx = lowerText.indexOf(lowerQ, pos);
+    }
+    if (pos < text.length) container.appendChild(document.createTextNode(text.slice(pos)));
+  }
+
+  function xOfLane(lane) {
+    return RAIL_PAD + lane * LANE_STEP;
+  }
+
+  function yOfLocalRow(globalRow, winStart) {
+    return (globalRow - winStart) * ROW_HEIGHT + ROW_HEIGHT / 2;
+  }
+
+  function renderRailSvg(winStart, winEnd) {
+    clearNode(el.railSvg);
+    const visCount = Math.max(0, winEnd - winStart);
+    const svgHeight = visCount * ROW_HEIGHT;
+    el.railSvg.setAttribute("width", String(state.railWidth));
+    el.railSvg.setAttribute("height", String(svgHeight));
+    el.railSvg.setAttribute("viewBox", "0 0 " + state.railWidth + " " + svgHeight);
+    el.railSvg.style.width = state.railWidth + "px";
+    el.railSvg.style.height = svgHeight + "px";
+    if (visCount === 0) return;
+
+    const selectedNote = state.selectedNoteNumber != null ? state.notesByNumber.get(state.selectedNoteNumber) : null;
+    const activeThreadId = selectedNote && selectedNote.thread_id ? selectedNote.thread_id : "";
+
+    let firstMainRow = null;
+    let lastMainRow = null;
+    for (let i = 0; i < state.orderedNotes.length; i += 1) {
+      if (!state.orderedNotes[i].thread_id) {
+        if (firstMainRow === null) firstMainRow = i;
+        lastMainRow = i;
+      }
+    }
+    if (firstMainRow !== null && lastMainRow !== null && lastMainRow > firstMainRow) {
+      const y1 = Math.max(-4, yOfLocalRow(firstMainRow, winStart));
+      const y2 = Math.min(svgHeight + 4, yOfLocalRow(lastMainRow, winStart));
+      if (y2 >= -4 && y1 <= svgHeight + 4) {
+        el.railSvg.appendChild(makeSvg("line", {
+          "class": "rail-line rail-main",
+          "data-lane": "0",
+          x1: xOfLane(0),
+          y1: y1,
+          x2: xOfLane(0),
+          y2: y2,
+          stroke: laneColor(0),
+          "stroke-width": 2.4
+        }));
+      }
+    }
+
+    state.threadsById.forEach(function (t) {
+      if (t.endRow < winStart - 1 || t.startRow > winEnd + 1) return;
+      const bx = xOfLane(t.lane);
+      const color = laneColor(t.lane);
+      const isHi = activeThreadId === t.id ||
+        (state.selectedNoteNumber != null && (t.from_note === state.selectedNoteNumber || t.merged_into === state.selectedNoteNumber));
+      const strokeW = isHi ? 2.8 : 2.1;
+      const isAbandoned = t.status === "abandoned";
+      const dash = isAbandoned ? "4 3" : null;
+
+      if (t.parentRow !== undefined && t.firstBranchRow !== undefined) {
+        const parentNote = state.orderedNotes[t.parentRow];
+        const parentLane = parentNote && parentNote.thread_id && state.threadsById.has(parentNote.thread_id)
+          ? state.threadsById.get(parentNote.thread_id).lane
+          : 0;
+        const px = xOfLane(parentLane);
+        const py = yOfLocalRow(t.parentRow, winStart);
+        const by = yOfLocalRow(t.firstBranchRow, winStart);
+        let d = "";
+        if (by >= py) {
+          const forkEndY = Math.min(by, py + ROW_HEIGHT * 0.55);
+          const dy = forkEndY - py;
+          d = "M " + px + " " + py +
+            " C " + px + " " + (py + dy * 0.5) + " " + bx + " " + (forkEndY - dy * 0.5) + " " + bx + " " + forkEndY +
+            (by > forkEndY ? " L " + bx + " " + by : "");
+        } else {
+          const midY = (py + by) * 0.5;
+          d = "M " + px + " " + py + " C " + px + " " + midY + " " + bx + " " + midY + " " + bx + " " + by;
+        }
+        el.railSvg.appendChild(makeSvg("path", {
+          "class": "rail-line",
+          "data-edge": "fork",
+          "data-thread-id": t.id,
+          "data-from-note": t.from_note,
+          "data-to-note": t.firstBranchNote,
+          d: d,
+          stroke: color,
+          "stroke-width": strokeW,
+          "stroke-dasharray": dash
+        }));
+      }
+
+      if (t.firstBranchRow !== undefined && t.lastBranchRow !== undefined && t.lastBranchRow > t.firstBranchRow) {
+        const sy1 = Math.max(-4, yOfLocalRow(t.firstBranchRow, winStart));
+        const sy2 = Math.min(svgHeight + 4, yOfLocalRow(t.lastBranchRow, winStart));
+        if (sy2 >= -4 && sy1 <= svgHeight + 4) {
+          el.railSvg.appendChild(makeSvg("line", {
+            "class": "rail-line",
+            "data-edge": "spine",
+            "data-thread-id": t.id,
+            x1: bx,
+            y1: sy1,
+            x2: bx,
+            y2: sy2,
+            stroke: color,
+            "stroke-width": strokeW,
+            "stroke-dasharray": dash
+          }));
+        }
+      }
+
+      if (t.status === "merged" && t.mergeTargetRow !== undefined && t.lastBranchRow !== undefined) {
+        const targetNote = state.orderedNotes[t.mergeTargetRow];
+        const targetLane = targetNote && targetNote.thread_id && state.threadsById.has(targetNote.thread_id)
+          ? state.threadsById.get(targetNote.thread_id).lane
+          : 0;
+        const tx = xOfLane(targetLane);
+        const ly = yOfLocalRow(t.lastBranchRow, winStart);
+        const ty = yOfLocalRow(t.mergeTargetRow, winStart);
+        let md = "";
+        if (ty > ly) {
+          const curveStartY = Math.max(ly, ty - ROW_HEIGHT * 0.55);
+          const mdy = ty - curveStartY;
+          md = "M " + bx + " " + ly +
+            (curveStartY > ly ? " L " + bx + " " + curveStartY : "") +
+            " C " + bx + " " + (curveStartY + mdy * 0.5) + " " + tx + " " + (ty - mdy * 0.5) + " " + tx + " " + ty;
+        } else {
+          const mmid = (ly + ty) * 0.5;
+          md = "M " + bx + " " + ly + " C " + bx + " " + mmid + " " + tx + " " + mmid + " " + tx + " " + ty;
+        }
+        el.railSvg.appendChild(makeSvg("path", {
+          "class": "rail-line",
+          "data-edge": "merge",
+          "data-thread-id": t.id,
+          "data-from-note": t.lastBranchNote,
+          "data-to-note": t.merged_into,
+          d: md,
+          stroke: color,
+          "stroke-width": strokeW
+        }));
+      }
+
+      if (isAbandoned && t.lastBranchRow !== undefined && t.lastBranchRow >= winStart - 1 && t.lastBranchRow < winEnd + 1) {
+        const stopTop = yOfLocalRow(t.lastBranchRow, winStart);
+        const stopY = stopTop + 16;
+        el.railSvg.appendChild(makeSvg("line", {
+          "class": "rail-line",
+          "data-thread-id": t.id,
+          x1: bx,
+          y1: stopTop,
+          x2: bx,
+          y2: stopY,
+          stroke: color,
+          "stroke-width": strokeW,
+          "stroke-dasharray": "4 3"
+        }));
+        el.railSvg.appendChild(makeSvg("line", {
+          "class": "rail-stop",
+          "data-edge": "abandoned-stop",
+          "data-thread-id": t.id,
+          x1: bx - 7,
+          y1: stopY,
+          x2: bx + 7,
+          y2: stopY,
+          stroke: color,
+          "stroke-width": 2.4
+        }));
+      }
+    });
+
+    for (let r = winStart; r < winEnd; r += 1) {
+      const note = state.orderedNotes[r];
+      const thread = note.thread_id ? state.threadsById.get(note.thread_id) : null;
+      const lane = thread ? thread.lane : 0;
+      const cx = xOfLane(lane);
+      const cy = yOfLocalRow(r, winStart);
+      const color = laneColor(lane);
+      const isSel = state.selectedNoteNumber === note.note;
+
+      if (isSel) {
+        el.railSvg.appendChild(makeSvg("circle", {
+          "class": "rail-select-ring",
+          cx: cx,
+          cy: cy,
+          r: 10
+        }));
+      }
+      if (note.pinned) {
+        el.railSvg.appendChild(makeSvg("circle", {
+          "class": "rail-pin-ring",
+          "data-pinned-note": note.note,
+          cx: cx,
+          cy: cy,
+          r: 8
+        }));
+      }
+      el.railSvg.appendChild(makeSvg("circle", {
+        "class": "rail-node",
+        "data-note": note.note,
+        "data-lane": lane,
+        cx: cx,
+        cy: cy,
+        r: 5.5,
+        fill: isSel ? color : "var(--color-background-primary)",
+        stroke: color,
+        "stroke-width": 2.2
+      }));
+    }
+  }
+
+  function renderGraphRow(note) {
+    const isSel = state.selectedNoteNumber === note.note;
+    const row = makeNode("button", "note-row");
+    row.type = "button";
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", isSel ? "true" : "false");
+    row.setAttribute("data-note", String(note.note));
+    row.style.paddingLeft = state.railWidth + "px";
+
+    const top = makeNode("div", "note-row-top");
+    const left = makeNode("div", "note-row-left");
+    left.appendChild(makeNode("span", "note-num", "#" + note.note));
+
+    if (note.pinned) {
+      left.appendChild(makePill("Pinned", "pill-pinned"));
+    }
+    const thread = note.thread_id ? state.threadsById.get(note.thread_id) : null;
+    if (thread) {
+      left.appendChild(makePill(fmtThreadStatus(thread) + " · " + thread.name, threadPillClass(thread)));
+    }
+    if (note.revises_note != null) {
+      left.appendChild(makePill("Revises #" + note.revises_note, "pill-revision"));
+    }
+    const linkCount = collectStructuredLinksForNote(note).length;
+    if (linkCount > 0) {
+      left.appendChild(makePill(linkCount + (linkCount === 1 ? " link" : " links"), "pill-link"));
+    }
+
+    const right = makeNode("div", "note-row-right");
+    if (typeof note.confidence === "number" && Number.isFinite(note.confidence)) {
+      right.appendChild(makeNode("span", "", Math.round(note.confidence * 100) + "%"));
+    }
+    if (note.timestamp) {
+      const ts = fmtTimestamp(note.timestamp);
+      if (ts) right.appendChild(makeNode("span", "", ts.slice(11, 16) || ts));
+    }
+
+    top.appendChild(left);
+    top.appendChild(right);
+    row.appendChild(top);
+    row.appendChild(makeNode("div", "note-purpose", note.purpose || "(No question recorded)"));
+    return row;
+  }
+
+  function renderFilteredRow(item) {
+    const full = item.fullNote;
+    const isSel = state.selectedNoteNumber === item.note;
+    const wrap = makeNode("div", "filtered-row" + (isSel ? " is-selected" : ""));
+    wrap.setAttribute("data-note", String(item.note));
+
+    const mainBtn = makeNode("button", "filtered-row-main");
+    mainBtn.type = "button";
+    mainBtn.setAttribute("role", "option");
+    mainBtn.setAttribute("aria-selected", isSel ? "true" : "false");
+    mainBtn.setAttribute("data-note", String(item.note));
+
+    const head = makeNode("div", "filtered-row-head");
+    head.appendChild(makeNode("span", "note-num", "#" + item.note));
+    if (full && full.pinned) head.appendChild(makePill("Pinned", "pill-pinned"));
+    const tId = item.thread_id || (full && full.thread_id);
+    if (tId && state.threadsById.has(tId)) {
+      const t = state.threadsById.get(tId);
+      head.appendChild(makePill(fmtThreadStatus(t) + " · " + t.name, threadPillClass(t)));
+    }
+    if (item.matched_field) {
+      head.appendChild(makePill("Matched in " + fmtMatchedField(item.matched_field), "pill-revision"));
+    }
+    const itemLogId = item.logId !== undefined ? item.logId : normalizeLogId(item.log_id);
+    const curLogId = state.currentLogId || null;
+    if (itemLogId !== curLogId) {
+      head.appendChild(makePill(itemLogId || "Default log", "pill-subtle"));
+    }
+
+    mainBtn.appendChild(head);
+    mainBtn.appendChild(makeNode("div", "filtered-row-purpose", item.purpose || "(No question recorded)"));
+
+    const sub = makeNode("div", "filtered-row-sub");
+    const subText = item.excerpt || (full && full.outcome) || "";
+    if (state.searchQuery.trim() && subText) {
+      renderHighlightedText(sub, subText, state.searchQuery.trim());
+    } else {
+      sub.textContent = subText || "No conclusion preview.";
+    }
+    mainBtn.appendChild(sub);
+
+    const showBtn = makeNode("button", "btn btn-subtle show-in-graph-btn", "Show in graph");
+    showBtn.type = "button";
+    showBtn.setAttribute("data-show-in-graph", String(item.note));
+    showBtn.setAttribute("data-log-id", itemLogId || "");
+
+    wrap.appendChild(mainBtn);
+    wrap.appendChild(showBtn);
+    return wrap;
+  }
+
+  function renderGraphViewport(force) {
+    const filtered = isFilteredMode();
+    const items = getVisibleItems();
+    const total = items.length;
+    const rowHeight = filtered ? FILTER_ROW_HEIGHT : ROW_HEIGHT;
+
+    if (state.searchQuery.trim()) {
+      el.searchMeta.textContent = total + (total === 1 ? " match" : " matches") + " for \"" + state.searchQuery.trim() + "\"";
+      el.searchMeta.hidden = false;
+    } else {
+      el.searchMeta.hidden = true;
+    }
+
+    if (!state.hasLogData) {
+      el.graphSummary.textContent = "Loading decision log...";
+    } else if (state.logMissing && total === 0) {
+      el.graphSummary.textContent = "No saved decision log yet.";
+    } else if (filtered) {
+      el.graphSummary.textContent = "Showing " + total + " of " + state.orderedNotes.length + " notes";
+    } else {
+      el.graphSummary.textContent = total + (total === 1 ? " note" : " notes") + " · " +
+        state.threadsById.size + (state.threadsById.size === 1 ? " investigation" : " investigations");
+    }
+
+    if (total === 0) {
+      el.graphScroll.hidden = true;
+      el.graphEmpty.hidden = false;
+      el.graphEmpty.textContent = state.searchQuery.trim()
+        ? "No decision notes match that search."
+        : (state.filterMode === "pinned"
+          ? "No pinned decision notes in this log."
+          : (state.threadFilter
+            ? "No notes recorded in this investigation."
+            : "No saved decision notes yet."));
+      clearNode(el.railSvg);
+      clearNode(el.graphRows);
+      state.lastRenderedSignature = "";
+      return;
+    }
+
+    el.graphEmpty.hidden = true;
+    el.graphScroll.hidden = false;
+
+    const expanded = total <= EXPAND_ROW_CAP;
+    el.graphScroll.classList.toggle("is-expanded", expanded);
+
+    const totalHeight = total * rowHeight;
+    el.graphSpacer.style.height = totalHeight + "px";
+
+    let winStart = 0;
+    let winEnd = total;
+    if (!expanded) {
+      const scrollTop = el.graphScroll.scrollTop || 0;
+      const viewHeight = el.graphScroll.clientHeight || 680;
+      const visibleCount = Math.ceil(viewHeight / rowHeight);
+      winStart = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
+      winEnd = Math.min(total, Math.floor(scrollTop / rowHeight) + visibleCount + OVERSCAN + 1);
+    }
+
+    const sig = [
+      filtered ? "F" : "G",
+      winStart,
+      winEnd,
+      total,
+      state.selectedNoteNumber,
+      state.railWidth,
+      state.searchQuery.trim(),
+      state.filterMode,
+      state.threadFilter,
+      state.stepsById.size,
+      state.tasksByNote.size
+    ].join("|");
+
+    if (!force && sig === state.lastRenderedSignature) return;
+    state.lastRenderedSignature = sig;
+
+    el.graphWindow.style.transform = "translateY(" + (winStart * rowHeight) + "px)";
+    el.graphWindow.style.height = ((winEnd - winStart) * rowHeight) + "px";
+
+    if (filtered) {
+      el.railSvg.style.display = "none";
+      clearNode(el.railSvg);
+    } else {
+      el.railSvg.style.display = "block";
+      renderRailSvg(winStart, winEnd);
+    }
+
+    const frag = document.createDocumentFragment();
+    for (let i = winStart; i < winEnd; i += 1) {
+      frag.appendChild(filtered ? renderFilteredRow(items[i]) : renderGraphRow(items[i]));
+    }
+    clearNode(el.graphRows);
+    el.graphRows.appendChild(frag);
+  }
+
+  function formatNextActionSection(na) {
+    const sec = makeNode("div", "detail-section");
+    sec.appendChild(makeNode("h3", "detail-section-title", "Next action"));
+    if (typeof na === "string") {
+      if (na.trim()) sec.appendChild(makeNode("p", "detail-prose", na.trim()));
+      else sec.appendChild(makeNode("p", "muted-note", "No next action recorded."));
+      return sec;
+    }
+    if (isObj(na)) {
+      if (typeof na.action === "string" && na.action.trim()) {
+        sec.appendChild(makeNode("p", "detail-prose", na.action.trim()));
+      }
+      const dl = makeNode("dl", "facts-grid");
+      let hasRows = false;
+      if (typeof na.tool === "string" && na.tool.trim()) {
+        dl.appendChild(makeNode("dt", "", "Tool"));
+        const dd = makeNode("dd", "");
+        dd.appendChild(makeNode("code", "inline-code", na.tool.trim()));
+        dl.appendChild(dd);
+        hasRows = true;
+      }
+      if (isObj(na.parameters)) {
+        const keys = Object.keys(na.parameters);
+        if (keys.length) {
+          dl.appendChild(makeNode("dt", "", "Parameters"));
+          const dd = makeNode("dd", "");
+          dd.textContent = keys.map(function (k) {
+            const v = na.parameters[k];
+            if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+              return k + ": " + v;
+            }
+            if (Array.isArray(v)) return k + ": " + v.join(", ");
+            return k;
+          }).join(" · ");
+          dl.appendChild(dd);
+          hasRows = true;
+        }
+      }
+      const expected = typeof na.expectedOutput === "string" && na.expectedOutput.trim()
+        ? na.expectedOutput.trim()
+        : (typeof na.expected_output === "string" && na.expected_output.trim() ? na.expected_output.trim() : "");
+      if (expected) {
+        dl.appendChild(makeNode("dt", "", "Expected"));
+        dl.appendChild(makeNode("dd", "", expected));
+        hasRows = true;
+      }
+      if (hasRows) sec.appendChild(dl);
+      return sec;
+    }
+    sec.appendChild(makeNode("p", "muted-note", "No next action recorded."));
+    return sec;
+  }
+
+  function makeNoteJumpButton(noteNum, relationLabel, extraHint) {
+    const target = state.notesByNumber.get(noteNum) || state.extraNotesByNumber.get(noteNum);
+    const btn = makeNode("button", "jump-btn");
+    btn.type = "button";
+    btn.setAttribute("data-jump-note", String(noteNum));
+    const left = makeNode("span", "jump-left");
+    left.appendChild(makeNode("span", "jump-num", "#" + noteNum));
+    const desc = target && target.purpose ? target.purpose : (extraHint || "Open note #" + noteNum);
+    left.appendChild(makeNode("span", "jump-text", desc));
+    btn.appendChild(left);
+    if (relationLabel) {
+      btn.appendChild(makePill(relationLabel, relationLabel === "Refutes" ? "pill-abandoned" : (relationLabel === "Supports" ? "pill-merged" : "pill-subtle")));
+    }
+    return btn;
+  }
+
+  function renderDetailPane() {
+    const num = state.selectedNoteNumber;
+    const note = num != null ? (state.notesByNumber.get(num) || state.extraNotesByNumber.get(num)) : null;
+    if (!note) {
+      el.detailEmpty.hidden = false;
+      el.detailContent.hidden = true;
+      return;
+    }
+
+    el.detailEmpty.hidden = true;
+    el.detailContent.hidden = false;
+    el.detailNoteNumber.textContent = "#" + note.note;
+    el.detailTimestamp.textContent = note.timestamp ? fmtTimestamp(note.timestamp) : "";
+
+    clearNode(el.detailBadges);
+    if (note.pinned) el.detailBadges.appendChild(makePill("Pinned", "pill-pinned"));
+    if (typeof note.confidence === "number" && Number.isFinite(note.confidence)) {
+      el.detailBadges.appendChild(makePill("Confidence " + Math.round(note.confidence * 100) + "%", "pill-subtle"));
+    }
+    if (note.is_final_note) {
+      el.detailBadges.appendChild(makePill("Final note", "pill-merged"));
+    }
+
+    const inCurrentLog = state.notesByNumber.has(note.note);
+    if (!inCurrentLog) {
+      clearNode(el.detailCrosslog);
+      el.detailCrosslog.hidden = false;
+      const msg = makeNode("span", "", "Viewing note from " + (note.log_id ? "log " + note.log_id : "another saved log") + ".");
+      el.detailCrosslog.appendChild(msg);
+      const btns = makeNode("div", "investigation-jumps");
+      if (state.orderedNotes.length > 0) {
+        const backBtn = makeNode("button", "btn btn-subtle", "Return to #" + state.orderedNotes[0].note);
+        backBtn.type = "button";
+        backBtn.addEventListener("click", function () {
+          selectNote(state.orderedNotes[0].note, { scroll: true });
+        });
+        btns.appendChild(backBtn);
+      }
+      el.detailCrosslog.appendChild(btns);
+    } else {
+      el.detailCrosslog.hidden = true;
+    }
+
+    const thread = note.thread_id ? state.threadsById.get(note.thread_id) : null;
+    const forkedHere = state.threadsFromNote.get(note.note) || [];
+    const mergedHere = [];
+    state.threadsById.forEach(function (t) {
+      if (t.status === "merged" && t.merged_into === note.note) mergedHere.push(t);
+    });
+    if (thread || forkedHere.length > 0 || mergedHere.length > 0) {
+      clearNode(el.detailInvestigationBox);
+      el.detailInvestigationBox.hidden = false;
+
+      if (thread) {
+        const row = makeNode("div", "investigation-row");
+        row.appendChild(makeNode("span", "investigation-name", thread.name));
+        row.appendChild(makePill(fmtThreadStatus(thread), threadPillClass(thread)));
+        el.detailInvestigationBox.appendChild(row);
+
+        const jumps = makeNode("div", "investigation-jumps");
+        if (thread.from_note != null) {
+          const fromBtn = makeNode("button", "chip-btn", "From #" + thread.from_note);
+          fromBtn.type = "button";
+          fromBtn.setAttribute("data-jump-note", String(thread.from_note));
+          jumps.appendChild(fromBtn);
+        }
+        if (thread.status === "merged" && thread.merged_into != null) {
+          const mergedBtn = makeNode("button", "chip-btn", "Merged into #" + thread.merged_into);
+          mergedBtn.type = "button";
+          mergedBtn.setAttribute("data-jump-note", String(thread.merged_into));
+          jumps.appendChild(mergedBtn);
+        }
+        if (jumps.childNodes.length) el.detailInvestigationBox.appendChild(jumps);
+      }
+
+      if (mergedHere.length > 0) {
+        const mergeLabel = makeNode("span", "muted-note", mergedHere.length === 1 ? "Investigation merged here" : "Investigations merged here");
+        el.detailInvestigationBox.appendChild(mergeLabel);
+        const mJumps = makeNode("div", "investigation-jumps");
+        mergedHere.forEach(function (mt) {
+          const targetNum = mt.lastBranchNote != null ? mt.lastBranchNote : mt.from_note;
+          if (targetNum != null) {
+            const btn = makeNode("button", "chip-btn", mt.name + " · #" + targetNum);
+            btn.type = "button";
+            btn.setAttribute("data-jump-note", String(targetNum));
+            mJumps.appendChild(btn);
+          } else {
+            mJumps.appendChild(makePill(mt.name, "pill-merged"));
+          }
+        });
+        el.detailInvestigationBox.appendChild(mJumps);
+      }
+
+      if (forkedHere.length > 0) {
+        const forkLabel = makeNode("span", "muted-note", forkedHere.length === 1 ? "Investigation started here" : "Investigations started here");
+        el.detailInvestigationBox.appendChild(forkLabel);
+        const fJumps = makeNode("div", "investigation-jumps");
+        forkedHere.forEach(function (ft) {
+          const label = ft.name + " (" + fmtThreadStatus(ft) + ")";
+          const targetNum = ft.firstBranchNote != null ? ft.firstBranchNote : null;
+          if (targetNum != null) {
+            const btn = makeNode("button", "chip-btn", label + " · #" + targetNum);
+            btn.type = "button";
+            btn.setAttribute("data-jump-note", String(targetNum));
+            fJumps.appendChild(btn);
+          } else {
+            fJumps.appendChild(makePill(label, threadPillClass(ft)));
+          }
+        });
+        el.detailInvestigationBox.appendChild(fJumps);
+      }
+    } else {
+      el.detailInvestigationBox.hidden = true;
+    }
+
+    clearNode(el.detailBody);
+
+    const addProseSec = function (title, text, fallback) {
+      if (!text && !fallback) return;
+      const sec = makeNode("div", "detail-section");
+      sec.appendChild(makeNode("h3", "detail-section-title", title));
+      if (text && text.trim()) sec.appendChild(makeNode("p", "detail-prose", text.trim()));
+      else sec.appendChild(makeNode("p", "muted-note", fallback));
+      el.detailBody.appendChild(sec);
+    };
+
+    addProseSec("Question", note.purpose, "No question recorded.");
+    if (note.context && note.context.trim()) addProseSec("Context", note.context, "");
+    addProseSec("Evidence", note.thought, "No evidence recorded.");
+    addProseSec("Conclusion", note.outcome, "No conclusion recorded.");
+    el.detailBody.appendChild(formatNextActionSection(note.next_action));
+    if (note.rationale && note.rationale.trim()) addProseSec("Rationale", note.rationale, "");
+    if (note.uncertainty_notes && note.uncertainty_notes.trim()) addProseSec("Uncertainty", note.uncertainty_notes, "");
+
+    const deps = normalizeDeps(note.dependencies);
+    const revBy = state.referencedByNote.get(note.note) || [];
+    const hasRevLinks = note.revises_note != null || note.revised_by != null;
+    if (deps.length || revBy.length || hasRevLinks) {
+      const depSec = makeNode("div", "detail-section");
+      depSec.appendChild(makeNode("h3", "detail-section-title", "Dependencies & revisions"));
+      const list = makeNode("div", "link-list");
+      deps.forEach(function (d) {
+        list.appendChild(makeNoteJumpButton(d.note, fmtRelationLabel(d.relation), "Look up note #" + d.note));
+      });
+      if (note.revises_note != null) {
+        list.appendChild(makeNoteJumpButton(note.revises_note, "Revises", "Original note #" + note.revises_note));
+        if (typeof note.revision_reason === "string" && note.revision_reason.trim()) {
+          list.appendChild(makeNode("p", "muted-note", "Revision reason: " + note.revision_reason.trim()));
+        }
+      }
+      if (note.revised_by != null) {
+        list.appendChild(makeNoteJumpButton(note.revised_by, "Revised by", "Newer note #" + note.revised_by));
+      }
+      revBy.forEach(function (r) {
+        list.appendChild(makeNoteJumpButton(r.note, "Referenced by", ""));
+      });
+      depSec.appendChild(list);
+      el.detailBody.appendChild(depSec);
+    }
+
+    const linkedSec = makeNode("div", "detail-section");
+    linkedSec.id = "detail-linked";
+    linkedSec.appendChild(makeNode("h3", "detail-section-title", "Linked tasks and steps"));
+    const linked = collectStructuredLinksForNote(note);
+    if (linked.length) {
+      const list = makeNode("div", "link-list");
+      linked.forEach(function (item) {
+        const card = makeNode("div", "linked-card");
+        const top = makeNode("div", "linked-card-top");
+        top.appendChild(makeNode("span", "linked-title", item.title));
+        const badges = makeNode("div", "detail-badges");
+        if (item.kind === "task") {
+          if (item.statusLabel) badges.appendChild(makePill(item.statusLabel, "pill-subtle"));
+          if (item.feature) badges.appendChild(makePill(item.feature, "pill-link"));
+        } else if (item.kind === "step") {
+          if (item.statusLabel) badges.appendChild(makePill("Step · " + item.statusLabel, "pill-subtle"));
+          if (Array.isArray(item.progressIds)) {
+            item.progressIds.forEach(function (pid) {
+              badges.appendChild(makePill("Progress #" + pid, "pill-subtle"));
+            });
+          }
+        }
+        top.appendChild(badges);
+        card.appendChild(top);
+        const meta = makeNode("div", "linked-meta");
+        meta.appendChild(makeNode("span", "linked-id", item.id));
+        if (item.via) meta.appendChild(makeNode("span", "", item.via));
+        card.appendChild(meta);
+        list.appendChild(card);
+      });
+      linkedSec.appendChild(list);
+    } else {
+      linkedSec.appendChild(makeNode("p", "muted-note", "No linked tasks or steps recorded."));
+    }
+    el.detailBody.appendChild(linkedSec);
+  }
+
+  function renderAllImmediate() {
+    if (state.renderTimer) { clearTimeout(state.renderTimer); state.renderTimer = 0; }
+    if (state.renderRaf) { cancelAnimationFrame(state.renderRaf); state.renderRaf = 0; }
+    state.lastRenderAt = Date.now();
+    renderMetrics();
+    renderGraphViewport(true);
+    renderDetailPane();
+  }
+
+  function scheduleRender() {
+    if (state.renderTimer || state.renderRaf) return;
+    const elapsed = Date.now() - state.lastRenderAt;
+    const wait = Math.max(0, RENDER_THROTTLE_MS - elapsed);
+    state.renderTimer = setTimeout(function () {
+      state.renderTimer = 0;
+      state.renderRaf = requestAnimationFrame(function () {
+        state.renderRaf = 0;
+        renderAllImmediate();
+      });
+    }, wait);
+  }
+
+  function scrollNoteIntoView(noteNumber) {
+    const items = getVisibleItems();
+    const filtered = isFilteredMode();
+    const rowHeight = filtered ? FILTER_ROW_HEIGHT : ROW_HEIGHT;
+    let idx = -1;
+    for (let i = 0; i < items.length; i += 1) {
+      if (items[i].note === noteNumber) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) return;
+    if (items.length <= EXPAND_ROW_CAP) {
+      renderGraphViewport(true);
+      return;
+    }
+    const viewH = el.graphScroll.clientHeight || 680;
+    const curTop = el.graphScroll.scrollTop || 0;
+    const rowTop = idx * rowHeight;
+    const rowBottom = rowTop + rowHeight;
+    if (rowTop < curTop) {
+      el.graphScroll.scrollTop = rowTop;
+    } else if (rowBottom > curTop + viewH) {
+      el.graphScroll.scrollTop = Math.max(0, rowBottom - viewH);
+    }
+    renderGraphViewport(true);
+  }
+
+  function selectNote(noteNumber, opts) {
+    const options = isObj(opts) ? opts : {};
+    if (noteNumber == null) return;
+    const num = Number(noteNumber);
+    if (!Number.isFinite(num)) return;
+
+    if (state.notesByNumber.has(num) || state.extraNotesByNumber.has(num)) {
+      state.selectedNoteNumber = num;
+      if (options.showInGraph) {
+        showNoteInGraph(num);
+        return;
+      }
+      if (options.scroll) scrollNoteIntoView(num);
+      else renderGraphViewport(true);
+      renderDetailPane();
+      return;
+    }
+
+    callDecisionOrPlan("decision_get", { note: num }, { priority: true })
+      .then(function (fetched) {
+        if (isSingleNote(fetched)) {
+          state.extraNotesByNumber.set(fetched.note, fetched);
+          state.selectedNoteNumber = fetched.note;
+          renderGraphViewport(true);
+          renderDetailPane();
+        }
+      })
+      .catch(function () {});
+  }
+
+  async function showNoteInGraph(noteNumber, targetLogId) {
+    const num = Number(noteNumber);
+    if (!Number.isFinite(num)) return;
+
+    function clearFiltersForGraphJump() {
+      state.filterMode = "all";
+      state.threadFilter = "";
+      el.threadFilter.value = "";
+      if (state.searchTimer) { clearTimeout(state.searchTimer); state.searchTimer = 0; }
+      state.searchEpoch += 1;
+      state.searchQuery = "";
+      state.searchResults = null;
+      state.searchMatchesByNumber.clear();
+      el.searchInput.value = "";
+      el.searchClear.hidden = true;
+    }
+
+    if (state.notesByNumber.has(num)) {
+      clearFiltersForGraphJump();
+      state.selectedNoteNumber = num;
+      renderMetrics();
+      scrollNoteIntoView(num);
+      renderDetailPane();
+      return;
+    }
+
+    let resolvedLogId;
+    if (targetLogId !== undefined) {
+      resolvedLogId = normalizeLogId(targetLogId);
+    } else if (state.searchMatchesByNumber.has(num)) {
+      const match = state.searchMatchesByNumber.get(num);
+      resolvedLogId = match.logId !== undefined ? normalizeLogId(match.logId) : normalizeLogId(match.log_id);
+    } else if (state.extraNotesByNumber.has(num)) {
+      resolvedLogId = normalizeLogId(state.extraNotesByNumber.get(num).log_id);
+    } else {
+      try {
+        const fetched = await callDecisionOrPlan("decision_get", { note: num }, { priority: true });
+        if (!isSingleNote(fetched)) return;
+        state.extraNotesByNumber.set(fetched.note, fetched);
+        resolvedLogId = normalizeLogId(fetched.log_id);
+      } catch (_) {
+        return;
+      }
+    }
+
+    const fallbackNote = state.extraNotesByNumber.get(num) || null;
+    clearFiltersForGraphJump();
+    state.currentLogId = resolvedLogId || "";
+    if (el.logFilter && el.logFilter.options && el.logFilter.options.length > 0) {
+      el.logFilter.value = state.currentLogId;
+    }
+    state.selectedNoteNumber = num;
+    renderMetrics();
+    if (fallbackNote) {
+      renderDetailPane();
+    }
+
+    const ok = await loadAll({ preserveSelection: true, preserveExtraNote: fallbackNote });
+    if (state.selectedNoteNumber !== num) return;
+
+    if (!ok) {
+      renderGraphViewport(true);
+      renderDetailPane();
+      return;
+    }
+
+    if (!state.notesByNumber.has(num) && !state.extraNotesByNumber.has(num)) {
+      try {
+        const fetched = await callDecisionOrPlan("decision_get", { note: num }, { priority: true });
+        if (isSingleNote(fetched) && state.selectedNoteNumber === num) {
+          state.extraNotesByNumber.set(fetched.note, fetched);
+        }
+      } catch (_) {}
+    }
+
+    if (state.selectedNoteNumber === num) {
+      if (state.notesByNumber.has(num)) {
+        scrollNoteIntoView(num);
+      } else {
+        renderGraphViewport(true);
+      }
+      renderDetailPane();
+    }
+  }
+
+  function setFilterMode(mode) {
+    state.filterMode = mode === "pinned" ? "pinned" : "all";
+    renderMetrics();
+    if (state.filterMode === "all" && state.selectedNoteNumber != null) {
+      scrollNoteIntoView(state.selectedNoteNumber);
+    } else {
+      el.graphScroll.scrollTop = 0;
+      renderGraphViewport(true);
+    }
+  }
+
+  function runSearch(query) {
+    const q = query.trim();
+    const epoch = ++state.searchEpoch;
+    if (!q) {
+      state.searchResults = null;
+      state.searchMatchesByNumber.clear();
+      renderAllImmediate();
+      return;
+    }
+    renderGraphViewport(true);
+    callDecisionOrPlan("decision_search", { query: q, limit: 50 }, { priority: true })
+      .then(function (res) {
+        if (epoch !== state.searchEpoch) return;
+        if (isObj(res) && Array.isArray(res.matches)) {
+          state.searchResults = res.matches;
+          state.searchMatchesByNumber.clear();
+          res.matches.forEach(function (hit) {
+            if (!isObj(hit) || typeof hit.note !== "number") return;
+            const num = Math.round(hit.note);
+            const lid = hit.log_id === undefined ? (state.currentLogId || null) : normalizeLogId(hit.log_id);
+            state.searchMatchesByNumber.set(num, Object.assign({}, hit, { note: num, logId: lid }));
+          });
+          el.graphScroll.scrollTop = 0;
+          renderAllImmediate();
+        }
+      })
+      .catch(function () {});
+  }
+
+  function clearSearch() {
+    if (state.searchTimer) { clearTimeout(state.searchTimer); state.searchTimer = 0; }
+    state.searchEpoch += 1;
+    state.searchQuery = "";
+    state.searchResults = null;
+    state.searchMatchesByNumber.clear();
+    el.searchInput.value = "";
+    el.searchClear.hidden = true;
+    renderAllImmediate();
+    if (state.selectedNoteNumber != null) scrollNoteIntoView(state.selectedNoteNumber);
+  }
+
+  function moveSelectionBy(delta, edge) {
+    const items = getVisibleItems();
+    if (!items.length) return;
+    let idx = -1;
+    if (state.selectedNoteNumber != null) {
+      for (let i = 0; i < items.length; i += 1) {
+        if (items[i].note === state.selectedNoteNumber) {
+          idx = i;
+          break;
+        }
+      }
+    }
+    let nextIdx = 0;
+    if (edge === "start") nextIdx = 0;
+    else if (edge === "end") nextIdx = items.length - 1;
+    else if (idx < 0) nextIdx = 0;
+    else nextIdx = Math.max(0, Math.min(items.length - 1, idx + delta));
+
+    const targetNote = items[nextIdx].note;
+    const hadFocusInRows = el.graphRows.contains(document.activeElement);
+    selectNote(targetNote, { scroll: true });
+    if (hadFocusInRows) {
+      const targetEl = el.graphRows.querySelector('[role="option"][data-note="' + targetNote + '"]');
+      if (targetEl) targetEl.focus({ preventScroll: true });
+    }
+  }
+
+  function jumpPinnedBy(direction) {
+    const pinnedNotes = state.orderedNotes.filter(function (n) { return Boolean(n.pinned); });
+    if (!pinnedNotes.length) return;
+    const cur = state.selectedNoteNumber;
+    const hadFocusInRows = el.graphRows.contains(document.activeElement);
+    let target = null;
+    if (direction > 0) {
+      for (let i = 0; i < pinnedNotes.length; i += 1) {
+        if (cur == null || pinnedNotes[i].note > cur) {
+          target = pinnedNotes[i].note;
+          break;
+        }
+      }
+      if (target == null) target = pinnedNotes[0].note;
+    } else {
+      for (let j = pinnedNotes.length - 1; j >= 0; j -= 1) {
+        if (cur == null || pinnedNotes[j].note < cur) {
+          target = pinnedNotes[j].note;
+          break;
+        }
+      }
+      if (target == null) target = pinnedNotes[pinnedNotes.length - 1].note;
+    }
+    selectNote(target, { scroll: true });
+    if (hadFocusInRows) {
+      const targetEl = el.graphRows.querySelector('[role="option"][data-note="' + target + '"]');
+      if (targetEl) targetEl.focus({ preventScroll: true });
+    }
+  }
+
+  function handleMessage(event) {
+    const msg = event && event.data;
+    if (!isObj(msg) || msg.jsonrpc !== "2.0") return;
+
+    if (typeof msg.method === "string") {
+      if (msg.method === "ping" && msg.id !== undefined && msg.id !== null) {
+        postToHost({ jsonrpc: "2.0", id: msg.id, result: {} });
+      } else if (msg.method === "ui/notifications/host-context-changed") {
+        applyHostContext(msg.params);
+      } else if (msg.method === "ui/notifications/tool-input") {
+        if (isObj(msg.params)) {
+          const toolName = typeof msg.params.name === "string"
+            ? msg.params.name
+            : (isObj(msg.params.tool) && typeof msg.params.tool.name === "string" ? msg.params.tool.name : "");
+          setSurfaceFromToolName(toolName);
+        }
+        state.hostBusy = true;
+        updateLoadingUI();
+      } else if (msg.method === "ui/notifications/tool-result") {
+        state.hostBusy = false;
+        const parsed = parseToolResultPayload(msg.params);
+        if (!parsed.ok) {
+          showNotice(formatNoticeError(parsed.error));
+          updateLoadingUI();
+          return;
+        }
+        clearNotice();
+        if (parsed.kind === "decision_log") {
+          state.loadStarted = true;
+          loadAll({ initialLog: parsed.data, preserveSelection: true });
+        } else if (parsed.kind === "context") {
+          if (typeof parsed.data.project_id === "string" && parsed.data.project_id) {
+            state.projectId = parsed.data.project_id;
+          }
+          renderMetrics();
+          if (state.initialized && !state.loadStarted) {
+            state.loadStarted = true;
+            loadAll({ preserveSelection: true });
+          }
+        }
+      }
+      return;
+    }
+
+    if (msg.id === INIT_ID && !state.initialized) {
+      if (msg.error || !isObj(msg.result)) {
+        showNotice("Could not connect to the host.");
+        return;
+      }
+      applyHostContext(msg.result.hostContext);
+      state.initialized = true;
+      postToHost({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
+      updateLoadingUI();
+      if (!state.hostBusy && !state.loadStarted) {
+        state.loadStarted = true;
+        loadAll({ preserveSelection: true });
+      }
+      return;
+    }
+
+    if (msg.id !== undefined && msg.id !== null && state.pending.has(msg.id)) {
+      handleToolResponse(msg.id, msg);
+    }
+  }
+
+  el.refreshBtn.addEventListener("click", function () {
+    loadAll({ preserveSelection: true });
+  });
+  el.noticeDismiss.addEventListener("click", clearNotice);
+
+  el.filterAll.addEventListener("click", function () { setFilterMode("all"); });
+  el.filterPinned.addEventListener("click", function () { setFilterMode("pinned"); });
+
+  el.threadFilter.addEventListener("change", function () {
+    state.threadFilter = el.threadFilter.value || "";
+    el.graphScroll.scrollTop = 0;
+    renderAllImmediate();
+  });
+
+  el.logFilter.addEventListener("change", function () {
+    state.currentLogId = el.logFilter.value || "";
+    state.selectedNoteNumber = null;
+    loadAll({ preserveSelection: false });
+  });
+
+  el.searchInput.addEventListener("input", function () {
+    el.searchClear.hidden = !el.searchInput.value;
+    if (state.searchTimer) clearTimeout(state.searchTimer);
+    state.searchTimer = setTimeout(function () {
+      state.searchTimer = 0;
+      const nextQ = el.searchInput.value.trim();
+      if (nextQ !== state.searchQuery) {
+        state.searchQuery = nextQ;
+        runSearch(nextQ);
+      }
+    }, SEARCH_DEBOUNCE_MS);
+  });
+
+  el.searchInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (state.searchTimer) { clearTimeout(state.searchTimer); state.searchTimer = 0; }
+      const nextQ = el.searchInput.value.trim();
+      state.searchQuery = nextQ;
+      runSearch(nextQ);
+    } else if (e.key === "Escape") {
+      if (el.searchInput.value || state.searchQuery) {
+        e.preventDefault();
+        clearSearch();
+      } else {
+        el.searchInput.blur();
+      }
+    }
+  });
+
+  el.searchClear.addEventListener("click", function () {
+    clearSearch();
+    el.searchInput.focus();
+  });
+
+  el.graphScroll.addEventListener("scroll", function () {
+    if (!el.graphScroll.classList.contains("is-expanded")) {
+      renderGraphViewport(false);
+    }
+  });
+
+  el.graphRows.addEventListener("click", function (e) {
+    const showBtn = e.target && e.target.closest ? e.target.closest("[data-show-in-graph]") : null;
+    if (showBtn) {
+      const targetLogId = showBtn.hasAttribute("data-log-id")
+        ? normalizeLogId(showBtn.getAttribute("data-log-id"))
+        : undefined;
+      showNoteInGraph(showBtn.getAttribute("data-show-in-graph"), targetLogId);
+      return;
+    }
+    const row = e.target && e.target.closest ? e.target.closest("[data-note]") : null;
+    if (row) {
+      selectNote(row.getAttribute("data-note"), { scroll: false });
+    }
+  });
+
+  el.detailPane.addEventListener("click", function (e) {
+    const jumpBtn = e.target && e.target.closest ? e.target.closest("[data-jump-note]") : null;
+    if (jumpBtn) {
+      const targetNum = Number(jumpBtn.getAttribute("data-jump-note"));
+      if (state.notesByNumber.has(targetNum) && isFilteredMode()) {
+        showNoteInGraph(targetNum);
+      } else {
+        selectNote(targetNum, { scroll: true });
+      }
+    }
+  });
+
+  document.addEventListener("keydown", function (e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target;
+    const inEditable = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+
+    if (e.key === "Escape") {
+      if (el.searchInput.value || state.searchQuery) {
+        e.preventDefault();
+        clearSearch();
+      } else if (!el.noticeBanner.hidden) {
+        e.preventDefault();
+        clearNotice();
+      }
+      return;
+    }
+
+    if (inEditable) return;
+
+    if (e.key === "/") {
+      e.preventDefault();
+      el.searchInput.focus();
+      el.searchInput.select();
+    } else if (e.key === "r" || e.key === "R") {
+      e.preventDefault();
+      loadAll({ preserveSelection: true });
+    } else if (e.key === "p" || e.key === "P") {
+      e.preventDefault();
+      setFilterMode(state.filterMode === "pinned" ? "all" : "pinned");
+    } else if (e.key === "[") {
+      e.preventDefault();
+      jumpPinnedBy(-1);
+    } else if (e.key === "]") {
+      e.preventDefault();
+      jumpPinnedBy(1);
+    } else if (e.key === "ArrowDown" || e.key === "j") {
+      e.preventDefault();
+      moveSelectionBy(1, null);
+    } else if (e.key === "ArrowUp" || e.key === "k") {
+      e.preventDefault();
+      moveSelectionBy(-1, null);
+    } else if (e.key === "PageDown") {
+      e.preventDefault();
+      moveSelectionBy(10, null);
+    } else if (e.key === "PageUp") {
+      e.preventDefault();
+      moveSelectionBy(-10, null);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      moveSelectionBy(0, "start");
+    } else if (e.key === "End") {
+      e.preventDefault();
+      moveSelectionBy(0, "end");
+    }
+  });
+
+  window.magistrView = { callServerTool: callServerTool };
+  window.addEventListener("message", handleMessage);
+  postToHost({
+    jsonrpc: "2.0",
+    id: INIT_ID,
+    method: "ui/initialize",
+    params: {
+      protocolVersion: "2026-01-26",
+      appInfo: { name: "Magistr", version: "1.0.0" },
+      appCapabilities: {}
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -57,8 +57,26 @@ fn build_workflow_unified() -> UnifiedService {
     engine.start_step("step-1").expect("start step");
     let run = RunService::new(engine);
     let plan = PlanService::new(PlanEngine::new("test-unified-mcp".into()), run.use_cases());
+    let decision = DecisionService::new(ReasoningServer::new_for_project(
+        cfg,
+        "test-unified-mcp".into(),
+    ));
+    let sample_note: magistr_workflow::decision::domain::Note = serde_json::from_value(json!({
+        "estimated_total": 2,
+        "purpose": "Verify decision graph",
+        "context": "Unified MCP test harness",
+        "thought": "Decision log should return authored notes directly and through execute",
+        "outcome": "Seeded decision note #1",
+        "next_action": "Query decision_log",
+        "rationale": "Real ReasoningServer round-trip"
+    }))
+    .expect("valid sample decision note");
+    decision
+        .use_cases()
+        .record(sample_note)
+        .expect("seed decision note");
     UnifiedService::new(
-        DecisionService::new(ReasoningServer::new(cfg)),
+        decision,
         run,
         plan,
         RequestService::new(RequestEngine::new("test-unified-mcp".into())),
@@ -204,6 +222,38 @@ impl ServerHandler for StubWorkspace {
         request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if request.name == "script" {
+            let src = request
+                .arguments
+                .as_ref()
+                .and_then(|args| args.get("source"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let start = src
+                .find("const history = ")
+                .map(|idx| idx + "const history = ".len())
+                .expect("composition script must embed const history");
+            let end = src[start..]
+                .find(";\nlet cursor = 0;")
+                .map(|offset| start + offset)
+                .expect("composition script must terminate history array");
+            let history: Vec<Value> =
+                serde_json::from_str(&src[start..end]).expect("parse composition history");
+            let frame = if let Some(first) = history.first() {
+                json!({ "kind": "done", "value": first["result"].clone() })
+            } else if src.contains("magistr.call('decision_log'")
+                || src.contains("magistr.call(\"decision_log\"")
+            {
+                json!({ "kind": "call", "operation": "decision_log", "arguments": {} })
+            } else {
+                json!({ "kind": "done", "value": Value::Null })
+            };
+            return Ok(CallToolResult::structured(json!({
+                "ok": true,
+                "results": [{ "value": frame }]
+            }))
+            .into());
+        }
         Ok(CallToolResult::success(vec![ContentBlock::text(
             json!({ "stub": request.name }).to_string(),
         )])
@@ -363,14 +413,16 @@ fn normalize_finish_timestamps(value: &mut Value) {
 async fn assert_plain_tools_and_resources(plain: &TestHarness, all_ui_uris: &[&str]) {
     let direct_tools = plain.catalog.direct_tools();
     assert_eq!(direct_tools.len(), 12, "expected 12 direct tools");
-    assert!(
-        !plain
-            .catalog
-            .operation("plan_status")
-            .expect("plan_status in catalog")
-            .direct,
-        "plan_status must remain non-direct in catalog"
-    );
+    for hidden in ["plan_status", "decision_log"] {
+        assert!(
+            !plain
+                .catalog
+                .operation(hidden)
+                .unwrap_or_else(|_| panic!("{hidden} in catalog"))
+                .direct,
+            "{hidden} must remain non-direct in catalog"
+        );
+    }
     let direct_json = serde_json::to_string(&direct_tools).expect("serialize direct tools");
 
     let plain_list = plain
@@ -384,10 +436,12 @@ async fn assert_plain_tools_and_resources(plain: &TestHarness, all_ui_uris: &[&s
         direct_json,
         "plain client tools/list must match Catalog::direct_tools() byte-for-byte"
     );
-    assert!(
-        !plain_list.tools.iter().any(|t| t.name == "plan_status"),
-        "plain client must not list non-direct plan_status"
-    );
+    for hidden in ["plan_status", "decision_log"] {
+        assert!(
+            !plain_list.tools.iter().any(|t| t.name == hidden),
+            "plain client must not list non-direct {hidden}"
+        );
+    }
     for tool in &plain_list.tools {
         if let Some(meta) = &tool.meta {
             assert!(
@@ -419,14 +473,19 @@ async fn assert_plain_tools_and_resources(plain: &TestHarness, all_ui_uris: &[&s
     );
 
     for &uri in all_ui_uris {
+        let err = plain
+            .client
+            .peer()
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await
+            .expect_err("plain client must be refused when reading ui:// resource");
         assert!(
-            plain
-                .client
-                .peer()
-                .read_resource(ReadResourceRequestParams::new(uri))
-                .await
-                .is_err(),
-            "plain client must be refused when reading {uri}"
+            matches!(
+                err,
+                rmcp::service::ServiceError::McpError(ref data)
+                    if data.code == rmcp::model::ErrorCode::RESOURCE_NOT_FOUND
+            ),
+            "plain client reading {uri} must return resource_not_found, got {err:?}"
         );
     }
 
@@ -447,18 +506,19 @@ async fn assert_plain_calls(
     plain: &TestHarness,
     sample_context: &Value,
 ) -> rmcp::model::CallToolResult {
-    let plan_err = plain
-        .client
-        .peer()
-        .call_tool(call_params("plan_status", json!({})))
-        .await
-        .expect_err("plain client must not call non-direct plan_status directly");
-    assert!(
-        plan_err
-            .to_string()
-            .contains("Use execute to call discovered operations."),
-        "unexpected plain plan_status error: {plan_err}"
-    );
+    for hidden in ["plan_status", "decision_log"] {
+        let err = plain
+            .client
+            .peer()
+            .call_tool(call_params(hidden, json!({})))
+            .await
+            .expect_err("plain client must not call non-direct entrypoint directly");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Use execute to call discovered operations."),
+            "unexpected plain {hidden} error: {msg}"
+        );
+    }
 
     let context_call = plain
         .client
@@ -548,7 +608,7 @@ async fn assert_apps_tool_list(apps: &TestHarness) {
         .list_tools(None)
         .await
         .expect("apps tools/list");
-    assert_eq!(apps_list.tools.len(), direct_tools.len() + 1);
+    assert_eq!(apps_list.tools.len(), direct_tools.len() + 2);
 
     let expected_direct_names = [
         "context",
@@ -647,13 +707,42 @@ async fn assert_apps_tool_list(apps: &TestHarness) {
         }))
     );
 
+    assert_eq!(
+        apps_list
+            .tools
+            .iter()
+            .filter(|t| t.name == "decision_log")
+            .count(),
+        1,
+        "decision_log must be appended once for MCP Apps clients"
+    );
+    let decision_tool = apps_list
+        .tools
+        .iter()
+        .find(|t| t.name == "decision_log")
+        .expect("decision_log tool");
+    let decision_meta = decision_tool.meta.as_ref().expect("decision_log _meta");
+    assert_eq!(
+        decision_meta.get("ui"),
+        Some(&json!({
+            "resourceUri": AppViews::DECISION_GRAPH_URI,
+            "visibility": ["app"]
+        }))
+    );
+    assert_eq!(
+        decision_meta.get(AppViews::ANTIGRAVITY_META_KEY),
+        Some(&json!({
+            "entrypoints": [{ "type": "global", "title": "Magistr Decisions" }]
+        }))
+    );
+
     let unchanged_count = apps_list
         .tools
         .iter()
         .filter(|t| {
             !matches!(
                 t.name.as_ref(),
-                "context" | "check_step" | "finish_step" | "plan_status"
+                "context" | "check_step" | "finish_step" | "plan_status" | "decision_log"
             )
         })
         .map(|wire_tool| {
@@ -680,14 +769,14 @@ async fn assert_apps_ui_resources(apps: &TestHarness) {
         .await
         .expect("apps resources/list");
     let registered = AppViews::registered_html();
-    assert_eq!(registered.len(), 4);
+    assert_eq!(registered.len(), 5);
     assert_eq!(
         apps_resources
             .resources
             .iter()
             .filter(|r| AppViews::is_ui_uri(&r.uri))
             .count(),
-        4
+        5
     );
     for &(uri, expected_html) in registered {
         let res = apps_resources
@@ -756,6 +845,60 @@ async fn assert_apps_tool_calls(
         *sample_plan_status
     );
 
+    let decision_call = apps
+        .client
+        .peer()
+        .call_tool(call_params("decision_log", json!({})))
+        .await
+        .expect("apps call_tool(decision_log)");
+    assert_ne!(
+        decision_call.is_error,
+        Some(true),
+        "apps decision_log failed: {decision_call:?}"
+    );
+    let decision_structured = decision_call
+        .structured_content
+        .as_ref()
+        .expect("apps decision_log structured_content");
+    assert_eq!(
+        decision_structured["value"]["notes"][0]["purpose"],
+        "Verify decision graph"
+    );
+    let decision_text = decision_call.content[0]
+        .as_text()
+        .expect("apps text decision_log response");
+    assert_eq!(
+        serde_json::from_str::<Value>(&decision_text.text).expect("parse decision_log JSON"),
+        *decision_structured
+    );
+
+    let decision_exec = apps
+        .client
+        .peer()
+        .call_tool(call_params(
+            "execute",
+            json!({ "source": "return magistr.call('decision_log', {});" }),
+        ))
+        .await
+        .expect("apps call_tool(execute decision_log)");
+    assert_ne!(
+        decision_exec.is_error,
+        Some(true),
+        "apps execute(decision_log) failed: {decision_exec:?}"
+    );
+    let exec_structured = decision_exec
+        .structured_content
+        .as_ref()
+        .expect("apps execute structured_content");
+    assert_eq!(exec_structured["ok"], true);
+    let receipts = exec_structured["receipts"]
+        .as_array()
+        .expect("execute receipts");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["operation"], "decision_log");
+    assert_eq!(receipts[0]["failed"], false);
+    assert_eq!(exec_structured["value"], *decision_structured);
+
     let apps_check = apps
         .client
         .peer()
@@ -801,7 +944,7 @@ async fn assert_apps_tool_calls(
             .observed_capabilities
             .lock()
             .expect("apps observed_capabilities");
-        for expected_tool in ["plan_status", "finish_step"] {
+        for expected_tool in ["plan_status", "decision_log", "finish_step"] {
             let caps = observed
                 .iter()
                 .find(|(name, _)| name == expected_tool)
@@ -890,6 +1033,7 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         AppViews::CHECK_CARD_URI,
         AppViews::STEP_RECEIPT_URI,
         AppViews::PLAN_BOARD_URI,
+        AppViews::DECISION_GRAPH_URI,
     ];
 
     // Plain client (enable_ui: false): byte-for-byte unchanged tools/resources/calls.
@@ -899,7 +1043,7 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
     plain.shutdown().await;
 
     // MCP Apps client (enable_ui: true): decorates context/check_step/finish_step, appends
-    // plan_status, serves all 4 ui:// views, and forwards io.modelcontextprotocol/ui capability.
+    // plan_status and decision_log, serves all 5 ui:// views, and forwards io.modelcontextprotocol/ui capability.
     let apps = TestHarness::start(true, sample_context, sample_plan_status.clone()).await;
     assert_apps_tool_list(&apps).await;
     assert_apps_ui_resources(&apps).await;

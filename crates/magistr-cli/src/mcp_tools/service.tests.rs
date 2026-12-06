@@ -98,7 +98,7 @@ async fn assert_magistr_plain_surface(
         .list_tools(None)
         .await
         .expect("plain tools/list");
-    for tool_name in ["magistr_context", "plan_status"] {
+    for tool_name in ["magistr_context", "plan_status", "decision_log"] {
         let tool = plain_tools
             .tools
             .iter()
@@ -134,13 +134,18 @@ async fn assert_magistr_plain_surface(
         "plain client must see zero ui:// resources"
     );
     for &uri in all_ui_uris {
+        let err = plain_client
+            .peer()
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await
+            .expect_err("plain client must be refused when reading ui:// resource");
         assert!(
-            plain_client
-                .peer()
-                .read_resource(ReadResourceRequestParams::new(uri))
-                .await
-                .is_err(),
-            "plain client must be refused when reading {uri}"
+            matches!(
+                err,
+                rmcp::service::ServiceError::McpError(ref data)
+                    if data.code == rmcp::model::ErrorCode::RESOURCE_NOT_FOUND
+            ),
+            "plain client reading {uri} must return resource_not_found, got {err:?}"
         );
     }
     let _ = plain_client.cancel().await;
@@ -230,10 +235,34 @@ async fn assert_magistr_apps_tools(
         }))
     );
 
+    let apps_decision = apps_tools
+        .tools
+        .iter()
+        .find(|t| t.name == "decision_log")
+        .expect("apps decision_log");
+    let decision_meta = apps_decision.meta.as_ref().expect("decision_log _meta");
+    assert_eq!(
+        decision_meta.get("ui"),
+        Some(&json!({ "resourceUri": AppViews::DECISION_GRAPH_URI }))
+    );
+    assert!(
+        decision_meta
+            .get("ui")
+            .and_then(|ui| ui.get("visibility"))
+            .is_none(),
+        "MagistrService already exposes decision_log and must not set visibility: [\"app\"]"
+    );
+    assert_eq!(
+        decision_meta.get(AppViews::ANTIGRAVITY_META_KEY),
+        Some(&json!({
+            "entrypoints": [{ "type": "global", "title": "Magistr Decisions" }]
+        }))
+    );
+
     for apps_tool in apps_tools.tools.iter().filter(|t| {
         !matches!(
             t.name.as_ref(),
-            "magistr_context" | "check_step" | "finish_step" | "plan_status"
+            "magistr_context" | "check_step" | "finish_step" | "plan_status" | "decision_log"
         )
     }) {
         let plain_tool = plain_tools
@@ -264,7 +293,7 @@ async fn assert_magistr_apps_resources(
             .iter()
             .filter(|r| AppViews::is_ui_uri(&r.uri))
             .count(),
-        4
+        5
     );
     for &(uri, expected_html) in AppViews::registered_html() {
         let res = apps_resources
@@ -347,6 +376,7 @@ async fn magistr_service_gates_context_decoration_and_ui_resources_on_capability
         AppViews::CHECK_CARD_URI,
         AppViews::STEP_RECEIPT_URI,
         AppViews::PLAN_BOARD_URI,
+        AppViews::DECISION_GRAPH_URI,
     ];
     let plain_tools = assert_magistr_plain_surface(&service, &all_ui_uris).await;
     assert_magistr_apps_surface(service, &plain_tools).await;

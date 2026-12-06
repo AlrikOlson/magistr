@@ -22,6 +22,7 @@ OVERVIEW_HTML_PATH = VIEWS_DIR / "overview.html"
 CHECK_CARD_HTML_PATH = VIEWS_DIR / "check-card.html"
 STEP_RECEIPT_HTML_PATH = VIEWS_DIR / "step-receipt.html"
 PLAN_BOARD_HTML_PATH = VIEWS_DIR / "plan-board.html"
+DECISION_GRAPH_HTML_PATH = VIEWS_DIR / "decision-graph.html"
 MAX_HTML_BYTES = 10 * 1024 * 1024
 MAX_INLINE_HEIGHT = 800
 
@@ -3472,6 +3473,1730 @@ def run_plan_board_checks(capture_dir: Path | None, write_receipt: bool = True) 
     return receipt
 
 
+FORBIDDEN_DECISION_MUTATING_OPS = {
+    "decision_record",
+    "decision_pin",
+    "decision_revise_estimate",
+    "decision_set_thread_status",
+    "decision_wipe",
+    "decision_export",
+    "plan_add_task",
+    "plan_update",
+    "plan_start_task",
+    "plan_export",
+    "run_open",
+    "start_step",
+    "finish_step",
+    "check_step",
+    "record_progress",
+}
+
+
+def build_decision_graph_fixtures() -> dict:
+    def note_obj(
+        num: int,
+        purpose: str,
+        context: str,
+        thought: str,
+        outcome: str,
+        next_action,
+        rationale: str,
+        *,
+        pinned: bool = False,
+        confidence: float | None = None,
+        uncertainty_notes: str | None = None,
+        revises_note: int | None = None,
+        revision_reason: str | None = None,
+        revised_by: int | None = None,
+        is_final_note: bool | None = None,
+        thread_from: int | None = None,
+        thread_id: str | None = None,
+        thread_name: str | None = None,
+        dependencies: list | None = None,
+        run_ref: str | None = None,
+        log_id: str | None = None,
+    ) -> dict:
+        row: dict = {
+            "note": num,
+            "estimated_total": 14,
+            "purpose": purpose,
+            "context": context,
+            "thought": thought,
+            "outcome": outcome,
+            "next_action": next_action,
+            "rationale": rationale,
+            "timestamp": f"2026-12-06T01:{num:02d}:00+00:00",
+            "duration_ms": 120 + num * 15,
+            "record_id": f"rec-{num:03d}",
+        }
+        if pinned:
+            row["pinned"] = True
+        if confidence is not None:
+            row["confidence"] = confidence
+        if uncertainty_notes is not None:
+            row["uncertainty_notes"] = uncertainty_notes
+        if revises_note is not None:
+            row["revises_note"] = revises_note
+        if revision_reason is not None:
+            row["revision_reason"] = revision_reason
+        if revised_by is not None:
+            row["revised_by"] = revised_by
+        if is_final_note is not None:
+            row["is_final_note"] = is_final_note
+        if thread_from is not None:
+            row["thread_from"] = thread_from
+        if thread_id is not None:
+            row["thread_id"] = thread_id
+        if thread_name is not None:
+            row["thread_name"] = thread_name
+        if dependencies is not None:
+            row["dependencies"] = dependencies
+        if run_ref is not None:
+            row["run_ref"] = run_ref
+        if log_id is not None:
+            row["log_id"] = log_id
+        return row
+
+    n1 = note_obj(
+        1,
+        "How should the decision graph reconcile chronological notes and investigation threads?",
+        "Starting architecture review for the full-page Antigravity decision view.",
+        "Compared log.notes against log.threads so branch-only notes appear in strict chronological order.",
+        "Merge log.notes and thread.notes by note number, assigning non-overlapping lanes per thread.",
+        "Compare rail rendering strategies for fork and merge curves.",
+        "A chronological rail preserves time order while showing parallel investigations cleanly.",
+        pinned=True,
+        confidence=0.89,
+        run_ref="task:agy-decision-graph",
+    )
+    n2 = note_obj(
+        2,
+        "Compare SVG rail routing against CSS border connectors",
+        "Investigating crisp fork and merge attachments across virtualized windows.",
+        "CSS pseudo-borders misalign across variable windows; SVG Bézier paths hit exact circle centers.",
+        "Use a synchronized SVG rail layered cleanly over the left gutter.",
+        "Test virtual scroll windowing on 1,000-note logs.",
+        "Exact coordinate alignment eliminates line jitter during scrolling.",
+        revised_by=5,
+        dependencies=[1],
+    )
+    n3 = note_obj(
+        3,
+        "Check virtualized window scroll synchronization at row boundaries",
+        "First branch note exploring overscan and SVG coordinate clamping.",
+        "Measured 64px fixed rows with 6-row overscan for smooth scrolling at 1,000+ notes.",
+        "Fixed 64px rows keep SVG rail endpoints aligned to 0px error.",
+        "Confirm endpoint coordinates on a follow-up branch note.",
+        "Constant row height avoids DOM reflow jitter.",
+        thread_from=2,
+        thread_id="t-rail",
+        thread_name="Virtual window scroll sync",
+        run_ref="step:agy-decision-graph-views",
+    )
+    n4 = note_obj(
+        4,
+        "Evaluate dual-surface dispatch for direct and composed MCP hosts",
+        "Checking how the view runs against both UnifiedService and unified_mcp.",
+        "unified_mcp exposes decision_log as an app entrypoint and composes secondary reads via execute.",
+        "Try execute first when surface is auto, then fall back cleanly to direct tool calls.",
+        "Verify error handling does not mask real query failures.",
+        "Single dispatch helper handles both host surfaces without duplicating UI state.",
+        dependencies=[{"note": 1, "relation": "depends_on"}],
+    )
+    n5 = note_obj(
+        5,
+        "Verify app-entrypoint fallback and unified_mcp compatibility",
+        "Testing execute vs direct dispatch for decision_log and secondary enrichment calls.",
+        "Confirmed execute handles secondary queries on unified_mcp while direct fallback handles UnifiedService.",
+        "Surface detection settles on the first call and preserves refresh behavior on both hosts.",
+        {
+            "tool": "decision_log",
+            "action": "Call execute first and fall back to direct tool calls on unknown execute errors",
+            "parameters": {"log_id": "default", "include_threads": True},
+            "expectedOutput": "Canonical log loads cleanly across both services",
+        },
+        "Avoids treating decision_log toolInfo alone as direct-only since unified_mcp also serves it.",
+        confidence=0.88,
+        revises_note=2,
+        revision_reason="Clarified unified_mcp app-only entrypoint fallback and SVG coordinate rules",
+        thread_from=4,
+        thread_id="t-bridge",
+        thread_name="App entrypoint surface check",
+        dependencies=[{"note": 4, "relation": "supports"}],
+    )
+    n6 = note_obj(
+        6,
+        "Can prose text heuristics safely link notes to plan tasks?",
+        "Exploring whether mentioning task IDs inside prose should populate linked tasks.",
+        "Tested regex scanning on prose fields and observed false positives on cautionary notes.",
+        "Prose heuristics create misleading links when notes mention another task as a counterexample.",
+        "Confirm refusal rule and drop the prose-linker approach.",
+        "Unstructured text is ambiguous and violates explicit ownership boundaries.",
+        thread_from=4,
+        thread_id="t-abandoned",
+        thread_name="Prose regex task linker",
+        dependencies=[{"note": 1, "relation": "refutes"}],
+    )
+    n7 = note_obj(
+        7,
+        "Confirm SVG paths stay aligned across 1,000-row virtualized windows",
+        "Second note on the open scroll-sync investigation.",
+        "World-to-window local coordinates map parent and target rows directly into SVG viewBox space.",
+        "Overscan and local coordinate mapping keep partial branch spans seamless.",
+        "Keep branch open for runtime profiling after desktop view wiring.",
+        "Browser SVG clipping cleanly crops off-window segments without shifting slopes.",
+        thread_from=2,
+        thread_id="t-rail",
+        thread_name="Virtual window scroll sync",
+    )
+    n8 = note_obj(
+        8,
+        "Verify refresh invalidates cached plan and run link maps",
+        "Checking stale task/step link removal when Refresh is clicked.",
+        "Clearing stepsById, decisionRefsByNote, tasksById, and tasksByNote before reload removes stale links.",
+        "Refresh drops all secondary caches and re-indexes fresh plan_get and run_status responses.",
+        "Merge entrypoint and refresh conclusions into synthesis note #10.",
+        "Prevents removed plan refs from lingering in the detail inspector.",
+        pinned=True,
+        confidence=0.91,
+        uncertainty_notes="Requires automated fixture mutation test during Refresh verification.",
+        thread_from=4,
+        thread_id="t-bridge",
+        thread_name="App entrypoint surface check",
+        dependencies=[5, {"note": 4, "relation": "supports"}],
+    )
+    # Note #9 is intentionally placed only inside t-abandoned.notes to verify thread reconciliation.
+    n9 = note_obj(
+        9,
+        "Drop prose task inference after false-positive link check",
+        "Final check on the prose-linker investigation.",
+        "Confirmed run_ref, run_status.decision_refs, and PlanRecord.refs cover every intentional link.",
+        "Abandoned prose scanning; only structured fields may populate Linked tasks and steps.",
+        "Document a prose-trap note on the main line for regression testing.",
+        "Zero prose inference keeps task attribution accurate.",
+        thread_from=4,
+        thread_id="t-abandoned",
+        thread_name="Prose regex task linker",
+    )
+    n10 = note_obj(
+        10,
+        "Synthesize dual-surface bridge and strict structured linking",
+        "Folding validated findings from the entrypoint investigation back into the main line.",
+        "Combined dual-surface dispatch, cache-clearing refresh, and strict three-source task/step linking.",
+        "Main design settled: execute-first bridge plus strict run_ref, decision_refs, and PlanRecord.refs.",
+        {
+            "tool": "run_status",
+            "action": "Index decision_refs and step metadata alongside plan_get task records",
+            "expectedOutput": "Linked tasks and steps panel stays accurate without prose parsing",
+        },
+        "Captures the synthesis target where the merged investigation rejoins the main trunk.",
+        confidence=0.94,
+        dependencies=[
+            {"note": 5, "relation": "supports"},
+            {"note": 8, "relation": "supports"},
+            4,
+        ],
+    )
+    n11 = note_obj(
+        11,
+        "Document why prose mentioning agy-plan-board and step:fake-prose must never auto-link",
+        "Prose mentions decision:1 and task:agy-plan-board in plain text without structured links.",
+        "Evaluating agy-plan-board and step:fake-prose inside evidence text must not emit links.",
+        "Confirmed only structured run_ref, decision_refs, and PlanRecord.refs create links.",
+        "Keep this regression note unlinked on purpose.",
+        "Guards against accidental prose parsing in future updates.",
+    )
+    n12 = note_obj(
+        12,
+        "Verify Home, End, PageUp, PageDown, and Pinned jump shortcuts",
+        "Post-merge investigation reusing Lane 1 after earlier branch intervals closed.",
+        "Tested keyboard navigation in both graph and filtered views while preserving selection focus.",
+        "All keyboard shortcuts update selection, scroll into view, and refresh detail fields immediately.",
+        "Continue checking compact width and reduced motion defaults.",
+        "Fast keyboard navigation makes 1,000-note logs effortless to browse.",
+        pinned=True,
+        thread_from=10,
+        thread_id="t-post",
+        thread_name="Keyboard focus polish",
+    )
+    n13 = note_obj(
+        13,
+        "Audit contrast and badge legibility across light and dark palettes",
+        "Checking surface tokens from hostContext variables.",
+        "Verified text tokens and lane colors exceed 4.5:1 contrast on both primary and secondary surfaces.",
+        "Light and dark palettes remain crisp with color-mix borders and high-contrast labels.",
+        "Capture unclipped light and dark screenshots at 1280px.",
+        "Ensures accessibility and parity with Plan Board.",
+        dependencies=[{"note": 10, "relation": "depends_on"}],
+    )
+    n14 = note_obj(
+        14,
+        "Finalize self-contained decision-graph.html view",
+        "Completing Step 1 view deliverable and Playwright harness checks.",
+        "Verified zero external URLs, zero browser storage calls, and <= 4 concurrent tool requests.",
+        "Ready to wire resource registration and decision_log entrypoint in Step 2.",
+        "Hand off to Step 2 resource wiring.",
+        "Completes the self-contained frontend view cleanly.",
+        is_final_note=True,
+        confidence=0.96,
+        dependencies=[{"note": 10, "relation": "supports"}, {"note": 12, "relation": "supports"}],
+    )
+
+    archive_n101 = note_obj(
+        101,
+        "Archived setup decision from earlier milestone",
+        "Historical setup log retained for cross-log lookup checks.",
+        "Verified earlier MCP transport smoke check.",
+        "Archived baseline passed.",
+        "Reference only when comparing older logs.",
+        "Supports log selector and cross-log decision_get verification.",
+        log_id="archive-probe",
+    )
+
+    default_log = {
+        "notes": [n1, n2, n3, n4, n5, n6, n7, n8, n10, n11, n12, n13, n14],
+        "threads": [
+            {
+                "id": "t-rail",
+                "name": "Virtual window scroll sync",
+                "from_note": 2,
+                "notes": [n3, n7],
+                "status": "open",
+                "created_at": "2026-12-06T01:03:00+00:00",
+                "depth": 1,
+            },
+            {
+                "id": "t-bridge",
+                "name": "App entrypoint surface check",
+                "from_note": 4,
+                "notes": [n5, n8],
+                "status": "merged",
+                "created_at": "2026-12-06T01:05:00+00:00",
+                "depth": 1,
+                "merged_into": 10,
+            },
+            {
+                "id": "t-abandoned",
+                "name": "Prose regex task linker",
+                "from_note": 4,
+                "notes": [n6, n9],
+                "status": "abandoned",
+                "created_at": "2026-12-06T01:06:00+00:00",
+                "depth": 1,
+            },
+            {
+                "id": "t-post",
+                "name": "Keyboard focus polish",
+                "from_note": 10,
+                "notes": [n12],
+                "status": "open",
+                "created_at": "2026-12-06T01:12:00+00:00",
+                "depth": 1,
+            },
+        ],
+        "completed": False,
+        "log_id": None,
+        "created_at": "2026-12-06T01:00:00+00:00",
+        "updated_at": "2026-12-06T01:14:00+00:00",
+        "metadata": {
+            "total_duration_ms": 2800,
+            "revisions_count": 1,
+            "threads_created": 4,
+            "project_id": "magistr-5a5bc6",
+        },
+    }
+
+    archive_log = {
+        "notes": [archive_n101],
+        "threads": [],
+        "completed": True,
+        "log_id": "archive-probe",
+        "created_at": "2026-12-04T10:00:00+00:00",
+        "updated_at": "2026-12-04T11:00:00+00:00",
+        "metadata": {"project_id": "magistr-5a5bc6"},
+    }
+
+    run_status = {
+        "project_id": "magistr-5a5bc6",
+        "run_id": "run-decision-graph-01",
+        "steps": {"planned": 1, "active": 1, "waiting": 0, "done": 1, "skipped": 0, "total": 3},
+        "step_list": [
+            {
+                "id": "agy-decision-graph-views",
+                "title": "Build decision-graph.html and Playwright verification checks",
+                "type": "implement",
+                "status": "active",
+                "progress_count": 2,
+                "checks_count": 1,
+                "artifacts_count": 0,
+            },
+            {
+                "id": "agy-decision-graph-wire",
+                "title": "Serve decision-graph resource and decision_log entrypoint",
+                "type": "implement",
+                "status": "planned",
+                "progress_count": 0,
+                "checks_count": 0,
+                "artifacts_count": 0,
+            },
+            {
+                "id": "agy-plan-board-check",
+                "title": "Verify plan-board.html headless checks",
+                "type": "verify",
+                "status": "done",
+                "progress_count": 1,
+                "checks_count": 1,
+                "artifacts_count": 0,
+            },
+        ],
+        "decision_refs": [
+            {"step_id": "agy-decision-graph-views", "ref_type": "step", "value": 5, "progress_id": 2},
+            {"step_id": "agy-decision-graph-views", "ref_type": "branch", "value": "t-bridge"},
+            {"step_id": "agy-plan-board-check", "ref_type": "step", "value": 10, "progress_id": 4},
+        ],
+    }
+
+    plan_tasks = [
+        {
+            "id": "agy-decision-graph",
+            "name": "Decision graph",
+            "title": "A full page in the Antigravity App shows decision notes, investigations and the tasks they link to",
+            "status": "in_progress",
+            "priority": 120,
+            "band": "high",
+            "feature": "Antigravity",
+            "deps": [],
+            "refs": ["decision:5", "decision:10"],
+        },
+        {
+            "id": "agy-plan-board",
+            "name": "Plan board",
+            "title": "Full-page plan board with feature grouping, readiness, and search",
+            "status": "done",
+            "priority": 100,
+            "band": "critical",
+            "feature": "Antigravity",
+            "updated_at": "2026-12-06T02:00:00Z",
+            "deps": [],
+            "refs": ["decision:1", "decision:12"],
+        },
+        {
+            "id": "agy-session-provider",
+            "name": "Session provider",
+            "title": "Run Antigravity sessions through agy ACP server",
+            "status": "to_do",
+            "priority": 100,
+            "band": "critical",
+            "feature": "Antigravity",
+            "deps": [],
+            "refs": ["decision:8"],
+        },
+    ]
+    for i in range(4, 26):
+        plan_tasks.append(
+            {
+                "id": f"background-task-{i:02d}",
+                "name": f"Background task {i:02d}",
+                "title": f"Verify batching page item {i:02d}",
+                "status": "to_do",
+                "priority": 200 + i,
+                "band": "medium",
+                "feature": "Platform",
+                "deps": [],
+                "refs": [],
+            }
+        )
+    for k in range(1, 10):
+        plan_tasks.append(
+            {
+                "id": f"done-history-{k:02d}",
+                "name": "Historical milestone audit" if k == 9 else f"Done task {k:02d}",
+                "title": (
+                    "Verify older done task beyond recent_done cap"
+                    if k == 9
+                    else f"Completed milestone item {k:02d}"
+                ),
+                "status": "done",
+                "priority": 300 + k,
+                "band": "low",
+                "feature": "Verification",
+                "updated_at": f"2026-12-0{max(1, 6 - (k // 2))}T1{9 - k}:00:00Z",
+                "deps": [],
+                "refs": ["decision:13"] if k == 9 else [],
+            }
+        )
+    plan_tasks.extend(
+        [
+            {
+                "id": "retired-legacy-01",
+                "name": "Retired heuristic linker",
+                "title": "Legacy prose heuristic superseded by structured refs",
+                "status": "retired",
+                "priority": 401,
+                "band": "low",
+                "feature": "Platform",
+                "updated_at": "2026-11-28T09:00:00Z",
+                "deps": [],
+                "refs": ["decision:14"],
+            },
+            {
+                "id": "retired-legacy-02",
+                "name": "Retired scratchpad check",
+                "title": "Superseded prototype check",
+                "status": "retired",
+                "priority": 402,
+                "band": "low",
+                "feature": "Platform",
+                "updated_at": "2026-11-20T09:00:00Z",
+                "deps": [],
+                "refs": [],
+            },
+        ]
+    )
+
+    return {
+        "logs": [default_log, archive_log],
+        "run_status": run_status,
+        "plan_tasks": plan_tasks,
+    }
+
+
+def build_1000_note_decision_fixture() -> dict:
+    notes: list[dict] = []
+    threads: list[dict] = []
+    pinned_nums = {1, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700}
+
+    thread_defs: dict[str, dict] = {}
+    for t_idx in range(20):
+        start_n = 10 + t_idx * 48
+        status = "open" if t_idx % 3 == 0 else ("merged" if t_idx % 3 == 1 else "abandoned")
+        tid = f"scale-thread-{t_idx + 1:02d}"
+        t_obj: dict = {
+            "id": tid,
+            "name": f"Scale investigation {t_idx + 1:02d}",
+            "from_note": start_n,
+            "notes": [],
+            "status": status,
+            "created_at": "2026-12-06T00:00:00+00:00",
+            "depth": 1,
+        }
+        if status == "merged":
+            t_obj["merged_into"] = start_n + 8
+        thread_defs[tid] = t_obj
+        threads.append(t_obj)
+
+    branch_membership: dict[int, dict] = {}
+    for t_idx, t_obj in enumerate(threads):
+        start_n = 10 + t_idx * 48
+        for offset in (2, 4, 6):
+            branch_membership[start_n + offset] = t_obj
+
+    for i in range(1, 1001):
+        t_obj = branch_membership.get(i)
+        n: dict = {
+            "note": i,
+            "estimated_total": 1000,
+            "purpose": f"Scale note #{i}: evaluate graph rendering and scroll responsiveness",
+            "context": f"Scale benchmark context for note {i}.",
+            "thought": f"Measured windowed rendering at index {i}.",
+            "outcome": f"Note #{i} stays fast under 1,000-note virtualization.",
+            "next_action": f"Continue to note #{i + 1}." if i < 1000 else "Finish scale benchmark.",
+            "rationale": "Keeps rendered DOM size constant regardless of log length.",
+            "timestamp": "2026-12-06T01:00:00+00:00",
+            "record_id": f"scale-rec-{i:04d}",
+        }
+        if i in pinned_nums:
+            n["pinned"] = True
+        if t_obj is not None:
+            n["thread_id"] = t_obj["id"]
+            n["thread_name"] = t_obj["name"]
+            n["thread_from"] = t_obj["from_note"]
+            t_obj["notes"].append(n)
+        notes.append(n)
+
+    plan_tasks = [
+        {
+            "id": f"scale-plan-{j:02d}",
+            "name": f"Scale task {j:02d}",
+            "title": f"Verify 45-task plan_status cursor paging item {j:02d}",
+            "status": "in_progress" if j <= 2 else "to_do",
+            "priority": 100 + j,
+            "band": "high",
+            "feature": "Verification",
+            "deps": [],
+            "refs": [f"decision:{j * 20}"] if j <= 5 else [],
+        }
+        for j in range(1, 46)
+    ]
+
+    return {
+        "logs": [
+            {
+                "notes": notes,
+                "threads": threads,
+                "completed": False,
+                "log_id": None,
+                "metadata": {"project_id": "magistr-5a5bc6"},
+            }
+        ],
+        "run_status": {
+            "project_id": "magistr-5a5bc6",
+            "run_id": "run-scale",
+            "steps": {"planned": 0, "active": 1, "waiting": 0, "done": 0, "skipped": 0, "total": 1},
+            "step_list": [
+                {
+                    "id": "scale-step",
+                    "title": "Scale benchmark step",
+                    "type": "verify",
+                    "status": "active",
+                    "progress_count": 1,
+                    "checks_count": 0,
+                    "artifacts_count": 0,
+                }
+            ],
+            "decision_refs": [{"step_id": "scale-step", "ref_type": "step", "value": 1, "progress_id": 1}],
+        },
+        "plan_tasks": plan_tasks,
+    }
+
+
+def build_decision_graph_host_html(
+    view_html: str,
+    fixture: dict,
+    mock_mode: str = "execute",
+    mock_delay_ms: int = 0,
+    init_tool_name: str | None = None,
+) -> str:
+    escaped_srcdoc = html.escape(view_html, quote=True)
+    init_host_context: dict = {"theme": "light", "styles": {"variables": LIGHT_HOST_VARS}}
+    if init_tool_name is not None:
+        init_host_context["toolInfo"] = {"tool": {"name": init_tool_name}}
+    harness_config = json.dumps(
+        {
+            "initHostContext": init_host_context,
+            "fixtures": fixture,
+            "mockMode": mock_mode,
+            "mockDelayMs": mock_delay_ms,
+        }
+    ).replace("</", "<\\/")
+
+    template = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MCP Apps Decision Graph Host Harness</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+  #app-frame { width: 100%; height: 100vh; border: 0; display: block; }
+</style>
+<script>
+(function () {
+  const cfg = __CONFIG_JSON__;
+  const PAGE_CAP = 25;
+  const GET_CAP = 20;
+
+  window.__harness = {
+    messages: [],
+    initializedSent: false,
+    initializedAck: false,
+    pingReplies: [],
+    toolCalls: [],
+    invokedOps: [],
+    decisionLogCalls: [],
+    decisionLogsCalls: [],
+    decisionGetCalls: [],
+    decisionSearchCalls: [],
+    runStatusCalls: [],
+    planStatusCalls: [],
+    planGetCalls: [],
+    inFlight: 0,
+    maxInFlight: 0,
+    mockDelayMs: cfg.mockDelayMs || 0,
+    mockMode: cfg.mockMode || "execute",
+    initHostContext: cfg.initHostContext,
+    fixtures: cfg.fixtures
+  };
+
+  function collectAllNotes(log) {
+    const byNum = new Map();
+    (log.notes || []).forEach((n) => byNum.set(n.note, n));
+    (log.threads || []).forEach((t) => {
+      (t.notes || []).forEach((n) => {
+        if (!byNum.has(n.note)) byNum.set(n.note, n);
+      });
+    });
+    return Array.from(byNum.values()).sort((a, b) => a.note - b.note);
+  }
+
+  function runOp(name, args) {
+    window.__harness.invokedOps.push(name);
+    const fix = window.__harness.fixtures || {};
+    const logs = fix.logs || [];
+
+    if (name === "decision_log") {
+      window.__harness.decisionLogCalls.push(args || {});
+      const reqId = (args && typeof args.log_id === "string" && args.log_id) ? args.log_id : null;
+      const found = logs.find((l) => (reqId === null ? !l.log_id : l.log_id === reqId)) || null;
+      return { payload: { value: found, source: { kind: "native", label: "decision_log" } } };
+    }
+
+    if (name === "decision_logs") {
+      window.__harness.decisionLogsCalls.push(args || {});
+      const descriptors = logs.map((l) => ({
+        log_id: l.log_id || null,
+        note_count: collectAllNotes(l).length,
+        completed: Boolean(l.completed),
+        created_at: l.created_at || null,
+        updated_at: l.updated_at || null
+      }));
+      return { payload: { value: descriptors, source: { kind: "native", label: "decision_logs" } } };
+    }
+
+    if (name === "decision_get") {
+      window.__harness.decisionGetCalls.push(args || {});
+      const targetNum = Number(args && args.note);
+      for (let i = 0; i < logs.length; i += 1) {
+        const all = collectAllNotes(logs[i]);
+        const match = all.find((n) => n.note === targetNum);
+        if (match) return { payload: match };
+      }
+      return { errorKind: "note_not_found", errorText: "No note #" + targetNum + " found." };
+    }
+
+    if (name === "decision_search") {
+      window.__harness.decisionSearchCalls.push(args || {});
+      const q = (args && typeof args.query === "string") ? args.query.trim() : "";
+      const needle = q.toLowerCase();
+      const limit = Math.max(1, Number((args && args.limit) || 10));
+      const matches = [];
+      if (needle) {
+        logs.forEach((l) => {
+          collectAllNotes(l).forEach((n) => {
+            const naText = typeof n.next_action === "string"
+              ? n.next_action
+              : (n.next_action && typeof n.next_action.action === "string" ? n.next_action.action : "");
+            const fields = [
+              ["thought", n.thought || ""],
+              ["outcome", n.outcome || ""],
+              ["context", n.context || ""],
+              ["purpose", n.purpose || ""],
+              ["rationale", n.rationale || ""],
+              ["next_action", naText],
+              ["run_ref", n.run_ref || ""]
+            ];
+            for (let k = 0; k < fields.length; k += 1) {
+              const fname = fields[k][0];
+              const fval = String(fields[k][1]);
+              const idx = fval.toLowerCase().indexOf(needle);
+              if (idx !== -1) {
+                const start = Math.max(0, idx - 24);
+                matches.push({
+                  note: n.note,
+                  log_id: n.log_id || l.log_id || null,
+                  record_id: n.record_id || ("rec-" + n.note),
+                  purpose: n.purpose || "",
+                  matched_field: fname,
+                  excerpt: fval.slice(start, start + 120),
+                  thread_id: n.thread_id || null,
+                  confidence: n.confidence,
+                  revised_by: n.revised_by
+                });
+                break;
+              }
+            }
+          });
+        });
+      }
+      matches.sort((a, b) => a.note - b.note);
+      const capped = matches.slice(0, limit);
+      return { payload: { query: q, match_count: capped.length, matches: capped } };
+    }
+
+    if (name === "run_status") {
+      window.__harness.runStatusCalls.push(args || {});
+      return { payload: fix.run_status || { decision_refs: [], step_list: [], steps: { total: 0 } } };
+    }
+
+    if (name === "plan_status") {
+      window.__harness.planStatusCalls.push(args || {});
+      const allTasks = fix.plan_tasks || [];
+      const ACTIVE = new Set(["idea", "to_do", "in_progress", "waiting"]);
+      const statusFilter = (args && typeof args.status === "string" && args.status.trim()) ? args.status.trim() : null;
+      const filtered = statusFilter
+        ? allTasks.filter((t) => t.status === statusFilter)
+        : allTasks.filter((t) => ACTIVE.has(t.status));
+      const cursor = (args && typeof args.cursor === "string") ? args.cursor : "";
+      const offset = cursor ? (parseInt(cursor, 10) || 0) : 0;
+      const toSummary = (t) => ({
+        id: t.id,
+        title: t.title,
+        name: t.name,
+        status: t.status,
+        priority: t.priority,
+        band: t.band || "medium",
+        deps: t.deps || [],
+        feature: t.feature || null,
+        has_reprioritize_proposal: false,
+        has_status_proposal: false,
+        has_title_proposal: false
+      });
+      const slice = filtered.slice(offset, offset + PAGE_CAP).map(toSummary);
+      const nextOffset = offset + slice.length;
+      const nextPage = nextOffset < filtered.length
+        ? (statusFilter ? { cursor: String(nextOffset), status: statusFilter } : { cursor: String(nextOffset) })
+        : null;
+      const recentDone = statusFilter === null
+        ? allTasks
+            .filter((t) => t.status === "done")
+            .slice()
+            .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")))
+            .slice(0, 8)
+            .map(toSummary)
+        : [];
+      const counts = {
+        idea: 0, to_do: 0, in_progress: 0, waiting: 0, done: 0, retired: 0,
+        total: allTasks.length,
+        waiting_on: { disproved: 0, condition: 0, person: 0, outside: 0, total: 0 }
+      };
+      let activeTotal = 0;
+      allTasks.forEach((t) => {
+        if (t.status in counts) counts[t.status] += 1;
+        if (ACTIVE.has(t.status)) activeTotal += 1;
+      });
+      return {
+        payload: {
+          project_id: "magistr-5a5bc6",
+          counts: counts,
+          next: filtered.length ? filtered[0].id : null,
+          active_total: activeTotal,
+          omitted_active: Math.max(0, activeTotal - slice.filter((r) => ACTIVE.has(r.status)).length),
+          match_count: filtered.length,
+          next_page: nextPage,
+          tasks: slice,
+          recent_done: recentDone,
+          note: nextPage ? "More matches are not shown. Call plan_status with next_page." : ""
+        }
+      };
+    }
+
+    if (name === "plan_get") {
+      window.__harness.planGetCalls.push(args || {});
+      const ids = Array.isArray(args && args.ids) ? args.ids : [];
+      if (ids.length === 0 || ids.length > GET_CAP) {
+        return { errorKind: "invalid_args", errorText: "plan_get batch size out of range: " + ids.length };
+      }
+      const byId = new Map((fix.plan_tasks || []).map((t) => [t.id, t]));
+      const records = [];
+      const unknown = [];
+      ids.forEach((id) => {
+        if (byId.has(id)) records.push(byId.get(id));
+        else unknown.push(id);
+      });
+      return { payload: { records: records, returned: records.length, unknown: unknown, fields: [] } };
+    }
+
+    return { rpcError: { code: -32602, message: "unknown tool '" + name + "'" } };
+  }
+
+  window.addEventListener("message", function (event) {
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+    window.__harness.messages.push(msg);
+    const frame = document.getElementById("app-frame");
+    const frameWin = frame && frame.contentWindow;
+    if (!frameWin) return;
+
+    if (msg.method === "ui/initialize" && msg.id !== undefined) {
+      window.__harness.initializedSent = true;
+      frameWin.postMessage({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          protocolVersion: "2026-01-26",
+          hostInfo: { name: "MagistrHarness", version: "1.0.0" },
+          hostCapabilities: {},
+          hostContext: window.__harness.initHostContext
+        }
+      }, "*");
+      return;
+    }
+
+    if (msg.method === "ui/notifications/initialized") {
+      window.__harness.initializedAck = true;
+      return;
+    }
+
+    if (msg.id !== undefined && !msg.method) {
+      window.__harness.pingReplies.push(msg);
+      return;
+    }
+
+    if (msg.method === "tools/call" && msg.id !== undefined) {
+      window.__harness.toolCalls.push(msg);
+      window.__harness.inFlight += 1;
+      if (window.__harness.inFlight > window.__harness.maxInFlight) {
+        window.__harness.maxInFlight = window.__harness.inFlight;
+      }
+      const delay = window.__harness.mockDelayMs || 0;
+      const mode = window.__harness.mockMode;
+      setTimeout(function () {
+        window.__harness.inFlight -= 1;
+        let result = null;
+        let rpcError = null;
+        const name = msg.params && msg.params.name;
+        const args = (msg.params && msg.params.arguments) || {};
+
+        if (mode === "query_error_no_fallback" && name === "decision_get") {
+          window.__harness.invokedOps.push(name);
+          result = {
+            isError: true,
+            content: [{ type: "text", text: JSON.stringify({ error_kind: "note_not_found", message: "No note #999 found." }) }]
+          };
+        } else if (name === "execute") {
+          if (mode === "direct" || mode === "query_error_no_fallback") {
+            rpcError = { code: -32602, message: "unknown tool 'execute'; expected a decision_*, run_*, plan_*, or request_* name" };
+          } else {
+            const src = typeof args.source === "string" ? args.source : "";
+            const m = /magistr\\.call\\(\\s*['"]([a-zA-Z0-9_]+)['"]\\s*,\\s*(\\{[\\s\\S]*\\})\\s*\\)/.exec(src);
+            if (!m) {
+              result = { isError: true, content: [{ type: "text", text: "Invalid execute call." }] };
+            } else {
+              const opName = m[1];
+              const opArgs = JSON.parse(m[2]);
+              const out = runOp(opName, opArgs);
+              if (out.rpcError) {
+                rpcError = out.rpcError;
+              } else if (out.errorText) {
+                const errEnvelope = {
+                  ok: false,
+                  receipts: [
+                    {
+                      operation: opName,
+                      arguments: opArgs,
+                      result: {
+                        ok: false,
+                        error_kind: out.errorKind || "source_unavailable",
+                        message: out.errorText
+                      },
+                      failed: true
+                    }
+                  ],
+                  failure: {
+                    operation: opName,
+                    code: "operation_failed",
+                    message: "Stopped after this response. Earlier effects remain applied; do not replay the script."
+                  },
+                  automaticReplay: false
+                };
+                result = {
+                  isError: true,
+                  structuredContent: errEnvelope,
+                  content: [{ type: "text", text: JSON.stringify(errEnvelope) }]
+                };
+              } else {
+                result = {
+                  structuredContent: {
+                    ok: true,
+                    receipts: [{ operation: opName, arguments: opArgs, result: out.payload, failed: false }],
+                    value: out.payload
+                  }
+                };
+              }
+            }
+          }
+        } else if (name === "decision_log" || name === "decision_logs" || name === "decision_get" || name === "decision_search" || name === "run_status" || name === "plan_status" || name === "plan_get") {
+          if (mode === "execute" && name !== "decision_log") {
+            rpcError = { code: -32602, message: "Use execute to call discovered operations." };
+          } else {
+            const out = runOp(name, args);
+            if (out.rpcError) rpcError = out.rpcError;
+            else if (out.errorText) result = { isError: true, content: [{ type: "text", text: JSON.stringify({ error_kind: out.errorKind || "source_unavailable", message: out.errorText }) }] };
+            else result = { structuredContent: out.payload };
+          }
+        } else {
+          window.__harness.invokedOps.push(name);
+          rpcError = { code: -32602, message: "unknown tool '" + name + "'" };
+        }
+
+        if (rpcError) {
+          frameWin.postMessage({ jsonrpc: "2.0", id: msg.id, error: rpcError }, "*");
+        } else {
+          frameWin.postMessage({ jsonrpc: "2.0", id: msg.id, result: result }, "*");
+        }
+      }, delay);
+    }
+  });
+
+  window.__sendToView = function (payload) {
+    document.getElementById("app-frame").contentWindow.postMessage(payload, "*");
+  };
+})();
+</script>
+</head>
+<body>
+<iframe id="app-frame" style="width:100%;height:100vh;border:0;display:block;" srcdoc="__SRCDOC__"></iframe>
+</body>
+</html>"""
+    return template.replace("__CONFIG_JSON__", harness_config).replace("__SRCDOC__", escaped_srcdoc)
+
+
+def assert_decision_graph_bounds(frame, viewport_width: int, label: str) -> None:
+    metrics = frame.evaluate(
+        """(vw) => {
+          const doc = document.documentElement;
+          const visible = (el) => {
+            if (!el || el.closest("[hidden]")) return false;
+            const st = getComputedStyle(el);
+            return st.display !== "none" && st.visibility !== "hidden";
+          };
+          const items = Array.from(document.querySelectorAll("button, [role='option'], input, select"))
+            .filter(visible)
+            .map((el) => {
+              const r = el.getBoundingClientRect();
+              return {
+                tag: el.tagName,
+                text: (el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 48),
+                x: r.x,
+                y: r.y,
+                docY: r.y + window.scrollY,
+                width: r.width,
+                height: r.height
+              };
+            });
+          return {
+            scrollWidth: Math.ceil(doc.scrollWidth),
+            clientWidth: Math.ceil(doc.clientWidth),
+            items
+          };
+        }""",
+        viewport_width,
+    )
+    assert metrics["scrollWidth"] <= metrics["clientWidth"] + 2, (
+        f"{label}: horizontal overflow at {viewport_width}px: "
+        f"scrollWidth={metrics['scrollWidth']} > clientWidth={metrics['clientWidth']}"
+    )
+    boxes = metrics["items"]
+    assert boxes, f"{label}: expected visible interactive elements"
+    for item in boxes:
+        assert item["width"] > 0 and item["height"] > 0, f"{label}: zero-sized element: {item}"
+        assert item["x"] >= -0.5, f"{label}: element starts off left edge: {item}"
+        assert item["x"] + item["width"] <= viewport_width + 0.5, (
+            f"{label}: element overflows right edge ({viewport_width}px): {item}"
+        )
+        assert item["docY"] >= -0.5, f"{label}: element clipped above document top: {item}"
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1 :]:
+            overlap_x = min(a["x"] + a["width"], b["x"] + b["width"]) - max(a["x"], b["x"])
+            overlap_y = min(a["y"] + a["height"], b["y"] + b["height"]) - max(a["y"], b["y"])
+            assert not (overlap_x > 1.0 and overlap_y > 1.0), (
+                f"{label}: overlapping controls at {viewport_width}px: {a} vs {b}"
+            )
+
+
+def assert_decision_graph_sandbox_and_readonly(page, frame) -> None:
+    invoked = page.evaluate("() => window.__harness.invokedOps || []")
+    for op in invoked:
+        assert op not in FORBIDDEN_DECISION_MUTATING_OPS, f"Mutating operation called by read-only view: {op}"
+        assert op in {
+            "decision_log",
+            "decision_logs",
+            "decision_get",
+            "decision_search",
+            "run_status",
+            "plan_status",
+            "plan_get",
+        }, f"Unexpected operation called by decision-graph view: {op}"
+    get_calls = page.evaluate("() => window.__harness.planGetCalls || []")
+    for call in get_calls:
+        ids = call.get("ids") or []
+        assert 1 <= len(ids) <= 20, f"plan_get batch exceeded 20-ID limit or was empty: {call}"
+    frame_violations = frame.evaluate("() => window.__sandboxViolations || []")
+    assert not frame_violations, f"Runtime sandbox violations detected: {frame_violations}"
+    frame_storage = frame.evaluate(
+        """() => {
+          let ls = 0, ss = 0, ck = "";
+          try { ls = window.localStorage.length; } catch (_) {}
+          try { ss = window.sessionStorage.length; } catch (_) {}
+          try { ck = document.cookie; } catch (_) {}
+          return { ls, ss, ck };
+        }"""
+    )
+    assert frame_storage == {"ls": 0, "ss": 0, "ck": ""}, frame_storage
+
+
+def assert_decision_graph_contrast(frame, label: str) -> None:
+    failures = frame.evaluate(
+        """() => {
+          function parseRgb(str) {
+            const m = /rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)(?:\\s*,\\s*([\\d.]+))?\\s*\\)/.exec(str || "");
+            if (!m) return null;
+            return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] !== undefined ? Number(m[4]) : 1 };
+          }
+          function blend(fg, bg) {
+            const a = fg.a;
+            return {
+              r: Math.round(fg.r * a + bg.r * (1 - a)),
+              g: Math.round(fg.g * a + bg.g * (1 - a)),
+              b: Math.round(fg.b * a + bg.b * (1 - a)),
+              a: 1
+            };
+          }
+          function effectiveBg(el) {
+            const chain = [];
+            let cur = el;
+            while (cur && cur.nodeType === 1) {
+              chain.push(cur);
+              cur = cur.parentElement;
+            }
+            let bg = parseRgb(getComputedStyle(document.body).backgroundColor) || { r: 255, g: 255, b: 255, a: 1 };
+            for (let i = chain.length - 1; i >= 0; i -= 1) {
+              const c = parseRgb(getComputedStyle(chain[i]).backgroundColor);
+              if (c && c.a > 0) bg = c.a >= 1 ? c : blend(c, bg);
+            }
+            return bg;
+          }
+          function relLum(c) {
+            const ch = [c.r, c.g, c.b].map((v) => {
+              const s = v / 255;
+              return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+            });
+            return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+          }
+          function ratio(c1, c2) {
+            const l1 = relLum(c1);
+            const l2 = relLum(c2);
+            const hi = Math.max(l1, l2);
+            const lo = Math.min(l1, l2);
+            return (hi + 0.05) / (lo + 0.05);
+          }
+          const bad = [];
+          const selectors = [".page-title", ".note-num", ".note-purpose", ".detail-num", ".detail-prose", ".detail-section-title", ".pill"];
+          selectors.forEach((sel) => {
+            document.querySelectorAll(sel).forEach((el) => {
+              if (el.closest("[hidden]")) return;
+              const st = getComputedStyle(el);
+              if (st.display === "none" || st.visibility === "hidden") return;
+              const fg = parseRgb(st.color);
+              if (!fg) return;
+              const bg = effectiveBg(el);
+              const r = ratio(blend(fg, bg), bg);
+              if (r < 4.5) bad.push({ sel, text: (el.textContent || "").trim().slice(0, 32), ratio: Number(r.toFixed(2)) });
+            });
+          });
+          return bad;
+        }"""
+    )
+    assert not failures, f"{label}: WCAG contrast < 4.5 detected: {failures}"
+
+
+def run_decision_graph_checks(capture_dir: Path | None, write_receipt: bool = True) -> dict:
+    view_bytes = DECISION_GRAPH_HTML_PATH.read_bytes()
+    view_html = view_bytes.decode("utf-8")
+    verify_static_sandbox(view_html, view_bytes, label="decision-graph.html")
+
+    fixture = build_decision_graph_fixtures()
+    scale_fixture = build_1000_note_decision_fixture()
+    network_requests: list[str] = []
+    page_errors: list[str] = []
+    checks: dict[str, bool] = {
+        "static_sandbox": True,
+        "zero_network_and_storage": False,
+        "read_only_native_view": False,
+        "decision_graph_handshake_and_reconciliation": False,
+        "decision_graph_lanes_and_svg_geometry": False,
+        "decision_graph_detail_and_zero_prose_inference": False,
+        "decision_graph_pinned_filter_and_show_in_graph": False,
+        "decision_graph_search_and_refresh_invalidation": False,
+        "decision_graph_dual_surface_fallback": False,
+        "decision_graph_1000_note_scale_and_keyboard": False,
+        "decision_graph_theme_contrast_and_bounds": False,
+    }
+    viewports: dict[str, dict[str, int]] = {}
+    images: dict[str, str] = {}
+    if capture_dir is not None:
+        capture_dir.mkdir(parents=True, exist_ok=True)
+
+    def capture_desktop_pair(page, frame, light_name: str, dark_name: str, label: str) -> None:
+        for filename, theme in ((light_name, "light"), (dark_name, "dark")):
+            page.set_viewport_size({"width": 1280, "height": 820})
+            frame.evaluate("() => window.scrollTo(0, 0)")
+            set_theme_and_settle(page, frame, theme)
+            assert_decision_graph_bounds(frame, 1280, f"{label} ({theme} 1280x820)")
+            assert_decision_graph_contrast(frame, f"{label} ({theme} 1280x820)")
+            capture_h = int(
+                frame.evaluate(
+                    """() => {
+                      const docH = Math.ceil(document.documentElement.scrollHeight);
+                      const detail = document.getElementById("detail-pane");
+                      let detailFullH = docH;
+                      if (detail && !detail.hidden) {
+                        const rect = detail.getBoundingClientRect();
+                        detailFullH = Math.ceil(rect.top + detail.scrollHeight + 24);
+                      }
+                      const scrollEl = document.getElementById("graph-scroll");
+                      let graphFullH = docH;
+                      if (scrollEl && !scrollEl.hidden) {
+                        const gr = scrollEl.getBoundingClientRect();
+                        graphFullH = Math.ceil(gr.top + scrollEl.scrollHeight + 24);
+                      }
+                      return Math.max(820, docH, detailFullH, graphFullH);
+                    }"""
+                )
+            )
+            if capture_h != 820:
+                page.set_viewport_size({"width": 1280, "height": capture_h})
+                frame.evaluate("() => window.scrollTo(0, 0)")
+                set_theme_and_settle(page, frame, theme)
+            assert frame.evaluate(
+                "() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 2"
+            ), f"{label} ({theme} 1280x{capture_h}): horizontal overflow"
+            assert frame.evaluate(
+                "() => document.documentElement.scrollHeight <= document.documentElement.clientHeight + 2"
+            ), f"{label} ({theme} 1280x{capture_h}): vertical clipping"
+            detail_overflow = frame.evaluate(
+                """() => {
+                  const detail = document.getElementById("detail-pane");
+                  if (!detail || detail.hidden) return null;
+                  return { scrollHeight: detail.scrollHeight, clientHeight: detail.clientHeight };
+                }"""
+            )
+            if detail_overflow is not None:
+                assert detail_overflow["scrollHeight"] <= detail_overflow["clientHeight"] + 2, (
+                    f"{label} ({theme} 1280x{capture_h}): detail pane clipped inside scroll: {detail_overflow}"
+                )
+            assert_decision_graph_bounds(frame, 1280, f"{label} ({theme} 1280x{capture_h})")
+            viewports[filename] = {"width": 1280, "height": capture_h}
+            if capture_dir is not None:
+                out_path = capture_dir / filename
+                page.screenshot(path=str(out_path), full_page=False)
+                png_bytes = out_path.read_bytes()
+                png_w, png_h = png_dimensions(png_bytes)
+                assert (png_w, png_h) == (1280, capture_h), (png_w, png_h, capture_h)
+                images[filename] = sha256_bytes(png_bytes)
+        page.set_viewport_size({"width": 1280, "height": 820})
+
+    with sync_playwright() as p:
+        browser, renderer = launch_browser(p)
+        renderer_version = browser.version
+        context = browser.new_context(viewport={"width": 1280, "height": 820})
+        context.add_init_script(RUNTIME_SANDBOX_SPY)
+
+        def handle_route(route):
+            url = route.request.url
+            if re.match(r"^(https?|wss?)://", url, re.IGNORECASE):
+                network_requests.append(url)
+                route.abort()
+                return
+            route.continue_()
+
+        # 1. Handshake, reconciliation of log.notes + thread.notes, log selector, maxInFlight <= 4
+        page = context.new_page()
+        page.set_viewport_size({"width": 1280, "height": 820})
+        page.route("**/*", handle_route)
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.set_content(build_decision_graph_host_html(view_html, fixture, mock_mode="execute", mock_delay_ms=20))
+
+        page.wait_for_function(
+            "() => window.__harness && window.__harness.initializedSent && window.__harness.initializedAck"
+        )
+        init_msg = page.evaluate("() => window.__harness.messages.find((m) => m.method === 'ui/initialize')")
+        assert init_msg is not None and init_msg["id"] == 1
+        assert init_msg["params"]["protocolVersion"] == "2026-01-26"
+        assert init_msg["params"]["appInfo"]["name"] == "Magistr"
+
+        page.evaluate("() => window.__sendToView({ jsonrpc: '2.0', id: 9001, method: 'ping', params: {} })")
+        page.wait_for_function("() => window.__harness.pingReplies.some((r) => r.id === 9001)")
+        assert page.evaluate("() => window.__harness.pingReplies.find((r) => r.id === 9001)") == {
+            "jsonrpc": "2.0",
+            "id": 9001,
+            "result": {},
+        }
+
+        app_frame = next(f for f in page.frames if f != page.main_frame)
+        page.wait_for_function(
+            "() => window.__harness.inFlight === 0 && window.__harness.planGetCalls.length >= 2 && window.__harness.runStatusCalls.length >= 1"
+        )
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+
+        assert app_frame.locator("#project-badge").inner_text() == "magistr-5a5bc6"
+        assert app_frame.locator("#count-notes").inner_text() == "14"
+        assert app_frame.locator("#count-investigations").inner_text() == "4"
+        assert app_frame.locator("#count-pinned").inner_text() == "3"
+        assert not app_frame.locator("#log-filter").is_hidden(), "Expected saved log selector when > 1 log exists"
+
+        rendered_nums = app_frame.evaluate(
+            "() => Array.from(document.querySelectorAll('.note-row')).map((r) => Number(r.getAttribute('data-note')))"
+        )
+        assert rendered_nums == list(range(1, 15)), f"Expected reconciled notes 1..14, got {rendered_nums}"
+
+        harness_stats = page.evaluate(
+            """() => {
+              const allIds = [];
+              window.__harness.planGetCalls.forEach((c) => {
+                (c.ids || []).forEach((id) => allIds.push(id));
+              });
+              return {
+                maxInFlight: window.__harness.maxInFlight,
+                getCalls: window.__harness.planGetCalls.map((c) => (c.ids || []).length),
+                planStatusCalls: window.__harness.planStatusCalls,
+                allGetIds: allIds
+              };
+            }"""
+        )
+        assert harness_stats["maxInFlight"] <= 4, harness_stats
+        assert all(1 <= c <= 20 for c in harness_stats["getCalls"]), harness_stats
+        assert len(harness_stats["allGetIds"]) == len(set(harness_stats["allGetIds"])), (
+            f"Duplicate plan_get task IDs across concurrent batches: {harness_stats['allGetIds']}"
+        )
+        assert any(c.get("status") == "done" for c in harness_stats["planStatusCalls"]), harness_stats["planStatusCalls"]
+        assert any(c.get("status") == "retired" for c in harness_stats["planStatusCalls"]), harness_stats["planStatusCalls"]
+        checks["decision_graph_handshake_and_reconciliation"] = True
+
+        # 2. Lane separation & SVG attachment-point math
+        geom = app_frame.evaluate(
+            """() => {
+              const circles = {};
+              document.querySelectorAll("#rail-svg circle.rail-node").forEach((c) => {
+                circles[Number(c.getAttribute("data-note"))] = {
+                  cx: Number(c.getAttribute("cx")),
+                  cy: Number(c.getAttribute("cy")),
+                  lane: Number(c.getAttribute("data-lane"))
+                };
+              });
+              const edges = [];
+              document.querySelectorAll("#rail-svg path[data-edge]").forEach((p) => {
+                const len = p.getTotalLength();
+                const start = p.getPointAtLength(0);
+                const end = p.getPointAtLength(len);
+                edges.push({
+                  edge: p.getAttribute("data-edge"),
+                  threadId: p.getAttribute("data-thread-id"),
+                  fromNote: Number(p.getAttribute("data-from-note")),
+                  toNote: Number(p.getAttribute("data-to-note")),
+                  dash: p.getAttribute("stroke-dasharray") || "",
+                  sx: start.x,
+                  sy: start.y,
+                  ex: end.x,
+                  ey: end.y
+                });
+              });
+              const stops = Array.from(document.querySelectorAll("#rail-svg line[data-edge='abandoned-stop']")).map((l) => ({
+                threadId: l.getAttribute("data-thread-id"),
+                x1: Number(l.getAttribute("x1")),
+                x2: Number(l.getAttribute("x2")),
+                y1: Number(l.getAttribute("y1")),
+                y2: Number(l.getAttribute("y2"))
+              }));
+              const spines = Array.from(document.querySelectorAll("#rail-svg line[data-edge='spine']")).map((l) => ({
+                threadId: l.getAttribute("data-thread-id"),
+                dash: l.getAttribute("stroke-dasharray") || ""
+              }));
+              return { circles, edges, stops, spines };
+            }"""
+        )
+        circles = {int(k): v for k, v in geom["circles"].items()}
+        assert circles[1]["lane"] == 0 and circles[4]["lane"] == 0 and circles[10]["lane"] == 0
+        lane_rail = circles[3]["lane"]
+        lane_bridge = circles[5]["lane"]
+        lane_abandoned = circles[6]["lane"]
+        lane_post = circles[12]["lane"]
+        assert len({lane_rail, lane_bridge, lane_abandoned}) == 3, (
+            f"Overlapping investigations shared a lane: rail={lane_rail}, bridge={lane_bridge}, abandoned={lane_abandoned}"
+        )
+        assert min(lane_rail, lane_bridge, lane_abandoned) >= 1
+        assert lane_post == lane_rail, f"Expected post-merge thread to reuse closed lane {lane_rail}, got {lane_post}"
+
+        for edge in geom["edges"]:
+            c_from = circles[edge["fromNote"]]
+            c_to = circles[edge["toNote"]]
+            start_dist = ((edge["sx"] - c_from["cx"]) ** 2 + (edge["sy"] - c_from["cy"]) ** 2) ** 0.5
+            end_dist = ((edge["ex"] - c_to["cx"]) ** 2 + (edge["ey"] - c_to["cy"]) ** 2) ** 0.5
+            assert start_dist <= 1.5, f"Edge start mismatch {edge}: dist={start_dist}"
+            assert end_dist <= 1.5, f"Edge end mismatch {edge}: dist={end_dist}"
+
+        assert any(e["threadId"] == "t-abandoned" and "4 3" in e["dash"] for e in geom["edges"]), geom["edges"]
+        assert any(s["threadId"] == "t-abandoned" and "4 3" in s["dash"] for s in geom["spines"]), geom["spines"]
+        assert any(st["threadId"] == "t-abandoned" and st["x2"] > st["x1"] for st in geom["stops"]), geom["stops"]
+        checks["decision_graph_lanes_and_svg_geometry"] = True
+
+        # Capture overview light & dark screenshots (note #1 selected)
+        capture_desktop_pair(
+            page,
+            app_frame,
+            "decision-graph-overview-light.png",
+            "decision-graph-overview-dark.png",
+            "decision-graph-overview",
+        )
+
+        # 3. Detail inspector on #5 + cross-note jump + zero prose inference on #11
+        app_frame.locator(".note-row[data-note='5']").click()
+        assert app_frame.locator("#detail-note-number").inner_text() == "#5"
+        detail_text = app_frame.locator("#detail-pane").inner_text()
+        detail_raw = app_frame.locator("#detail-pane").text_content() or ""
+        for expected in (
+            "App entrypoint surface check",
+            "Merged into #10",
+            "From #4",
+            "Question",
+            "Evidence",
+            "Conclusion",
+            "Next action",
+            "decision_log",
+            "Supports",
+            "Revises",
+            "Decision graph",
+            "agy-decision-graph",
+            "agy-decision-graph-views",
+            "Progress #2",
+        ):
+            assert expected in detail_raw, f"Missing {expected!r} in #5 detail pane: {detail_raw}"
+        for raw_snake in ("depends_on", "next_action", "run_ref", "in_progress", "to_do"):
+            assert raw_snake not in detail_text, f"Leaked raw enum/field {raw_snake!r} in detail UI: {detail_text}"
+
+        # Capture selected note #5 light & dark screenshots
+        capture_desktop_pair(
+            page,
+            app_frame,
+            "decision-graph-selected-note-light.png",
+            "decision-graph-selected-note-dark.png",
+            "decision-graph-selected-note",
+        )
+
+        # Jump from #5 to Merged into #10
+        app_frame.locator("#detail-investigation-box [data-jump-note='10']").click()
+        assert app_frame.locator("#detail-note-number").inner_text() == "#10"
+        assert "Synthesize dual-surface bridge" in app_frame.locator("#detail-pane").inner_text()
+
+        # Capture merged investigation synthesis target #10 light & dark screenshots
+        capture_desktop_pair(
+            page,
+            app_frame,
+            "decision-graph-merged-investigation-light.png",
+            "decision-graph-merged-investigation-dark.png",
+            "decision-graph-merged-investigation",
+        )
+
+        # Zero prose inference on prose-trap note #11
+        app_frame.locator(".note-row[data-note='11']").click()
+        assert app_frame.locator("#detail-note-number").inner_text() == "#11"
+        linked_11 = app_frame.locator("#detail-linked").inner_text()
+        assert "No linked tasks or steps recorded." in linked_11, linked_11
+        assert "agy-plan-board" not in linked_11 and "fake-prose" not in linked_11 and "Plan board" not in linked_11, linked_11
+
+        # Older done task (> 8 recent_done cap) on #13 and retired task on #14
+        app_frame.locator(".note-row[data-note='13']").click()
+        assert app_frame.locator("#detail-note-number").inner_text() == "#13"
+        linked_13 = app_frame.locator("#detail-linked").inner_text()
+        assert "Historical milestone audit" in linked_13 and "done-history-09" in linked_13 and "Done" in linked_13, linked_13
+
+        app_frame.locator(".note-row[data-note='14']").click()
+        assert app_frame.locator("#detail-note-number").inner_text() == "#14"
+        linked_14 = app_frame.locator("#detail-linked").inner_text()
+        assert "Retired heuristic linker" in linked_14 and "retired-legacy-01" in linked_14 and "Retired" in linked_14, linked_14
+        checks["decision_graph_detail_and_zero_prose_inference"] = True
+
+        # 4. Pinned filter & "Show in graph"
+        app_frame.locator("#filter-pinned").click()
+        assert app_frame.locator("#filter-pinned").get_attribute("aria-pressed") == "true"
+        pinned_rows = app_frame.evaluate(
+            "() => Array.from(document.querySelectorAll('.filtered-row')).map((r) => Number(r.getAttribute('data-note')))"
+        )
+        assert pinned_rows == [1, 8, 12], f"Expected only pinned notes [1, 8, 12], got {pinned_rows}"
+        assert app_frame.locator("#rail-svg").is_hidden()
+
+        app_frame.locator("[data-show-in-graph='8']").click()
+        assert app_frame.locator("#filter-all").get_attribute("aria-pressed") == "true"
+        assert app_frame.locator("#detail-note-number").inner_text() == "#8"
+        assert app_frame.locator("#rail-svg").is_visible()
+        checks["decision_graph_pinned_filter_and_show_in_graph"] = True
+
+        # 5. Search & Clear + cross-log decision_get + Refresh cache invalidation
+        app_frame.locator("#search-input").fill("Archived setup")
+        app_frame.locator("#search-input").press("Enter")
+        page.wait_for_function("() => window.__harness.decisionSearchCalls.length >= 1 && window.__harness.inFlight === 0")
+        app_frame.wait_for_function("() => document.querySelectorAll('.filtered-row').length === 1")
+        search_text = app_frame.locator("#graph-rows").inner_text()
+        assert "#101" in search_text and "Matched in Question" in search_text, search_text
+
+        # Click cross-log note #101 -> triggers decision_get({ note: 101 })
+        app_frame.locator(".filtered-row-main[data-note='101']").click()
+        page.wait_for_function("() => window.__harness.decisionGetCalls.some((c) => Number(c.note) === 101)")
+        assert app_frame.locator("#detail-note-number").inner_text() == "#101"
+        assert "Viewing note from log archive-probe" in app_frame.locator("#detail-crosslog").inner_text()
+
+        # Click "Show in graph" on cross-log hit #101 -> switches to archive-probe & shows #101 in graph + inspector
+        logs_before_cross_jump = page.evaluate("() => window.__harness.decisionLogCalls.length")
+        app_frame.locator("[data-show-in-graph='101']").click()
+        page.wait_for_function(
+            "(n) => window.__harness.decisionLogCalls.length > n && window.__harness.inFlight === 0",
+            arg=logs_before_cross_jump,
+        )
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        assert app_frame.locator("#log-filter").input_value() == "archive-probe"
+        assert app_frame.locator("#log-badge").inner_text() == "archive-probe"
+        assert app_frame.locator("#filter-all").get_attribute("aria-pressed") == "true"
+        assert app_frame.locator("#search-input").input_value() == ""
+        assert app_frame.locator("#rail-svg").is_visible()
+        assert app_frame.locator(".note-row[data-note='101']").get_attribute("aria-selected") == "true"
+        assert app_frame.locator("#detail-note-number").inner_text() == "#101"
+        assert app_frame.locator("#detail-crosslog").is_hidden()
+        detail_101 = app_frame.locator("#detail-pane").inner_text()
+        assert "Archived setup decision from earlier milestone" in detail_101, detail_101
+        assert "Archived baseline passed." in detail_101, detail_101
+
+        # Search default-log note #1 while on archive-probe and jump straight back via "Show in graph"
+        app_frame.locator("#search-input").fill("reconcile")
+        app_frame.locator("#search-input").press("Enter")
+        page.wait_for_function("() => window.__harness.inFlight === 0")
+        app_frame.wait_for_function("() => document.querySelectorAll('.filtered-row').length === 1")
+        back_search_text = app_frame.locator("#graph-rows").inner_text()
+        assert "#1" in back_search_text and "Default log" in back_search_text, back_search_text
+
+        logs_before_default_jump = page.evaluate("() => window.__harness.decisionLogCalls.length")
+        app_frame.locator("[data-show-in-graph='1']").click()
+        page.wait_for_function(
+            "(n) => window.__harness.decisionLogCalls.length > n && window.__harness.inFlight === 0",
+            arg=logs_before_default_jump,
+        )
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.wait_for_function("() => document.querySelectorAll('.note-row').length === 14")
+        assert app_frame.locator("#log-filter").input_value() == ""
+        assert app_frame.locator("#log-badge").is_hidden()
+        assert app_frame.locator(".note-row[data-note='1']").get_attribute("aria-selected") == "true"
+        assert app_frame.locator("#detail-note-number").inner_text() == "#1"
+        assert app_frame.locator("#detail-crosslog").is_hidden()
+        assert "How should the decision graph reconcile chronological notes" in app_frame.locator("#detail-pane").inner_text()
+
+        # Also verify search + clear returns to 14 rows cleanly
+        searches_before_clear = page.evaluate("() => window.__harness.decisionSearchCalls.length")
+        app_frame.locator("#search-input").fill("virtualized window")
+        app_frame.locator("#search-input").press("Enter")
+        page.wait_for_function(
+            "(n) => window.__harness.decisionSearchCalls.length > n && window.__harness.inFlight === 0",
+            arg=searches_before_clear,
+        )
+        app_frame.wait_for_function("() => document.querySelectorAll('.filtered-row').length >= 1")
+        app_frame.locator("#search-clear").click()
+        app_frame.wait_for_function("() => document.querySelectorAll('.note-row').length === 14")
+
+        # Mutate live fixture: remove decision:5 from agy-decision-graph and add note #15
+        page.evaluate(
+            """() => {
+              const fix = window.__harness.fixtures;
+              const task = fix.plan_tasks.find((t) => t.id === "agy-decision-graph");
+              task.refs = ["decision:10"];
+              fix.logs[0].notes.push({
+                note: 15,
+                estimated_total: 15,
+                purpose: "Verify live refresh adds note #15 and drops removed links",
+                context: "Post-refresh check.",
+                thought: "Re-fetching plan_get and decision_log clears stale caches.",
+                outcome: "Note #15 loaded cleanly.",
+                next_action: "Done.",
+                rationale: "Keeps UI faithful to current store.",
+                timestamp: "2026-12-06T01:15:00+00:00",
+                record_id: "rec-015"
+              });
+            }"""
+        )
+        calls_before_refresh = page.evaluate("() => window.__harness.decisionLogCalls.length")
+        app_frame.locator(".note-row[data-note='5']").click()
+        assert "Decision graph" in app_frame.locator("#detail-linked").inner_text()
+
+        app_frame.locator("#refresh-btn").click()
+        page.wait_for_function(
+            "(n) => window.__harness.decisionLogCalls.length > n && window.__harness.inFlight === 0",
+            arg=calls_before_refresh,
+        )
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        assert app_frame.locator("#count-notes").inner_text() == "15"
+        assert app_frame.locator("#detail-note-number").inner_text() == "#5"
+        linked_after_refresh = app_frame.locator("#detail-linked").inner_text()
+        assert "Decision graph" not in linked_after_refresh, (
+            f"Stale task link survived refresh: {linked_after_refresh}"
+        )
+        assert "agy-decision-graph-views" in linked_after_refresh
+        checks["decision_graph_search_and_refresh_invalidation"] = True
+
+        # Compact/narrow layout bounds check (640px)
+        page.set_viewport_size({"width": 640, "height": 820})
+        set_theme_and_settle(page, app_frame, "light")
+        assert_decision_graph_bounds(app_frame, 640, "decision-graph narrow 640px")
+        set_theme_and_settle(page, app_frame, "dark")
+        assert_decision_graph_contrast(app_frame, "decision-graph narrow dark 640px")
+        checks["decision_graph_theme_contrast_and_bounds"] = True
+
+        assert_decision_graph_sandbox_and_readonly(page, app_frame)
+        page.close()
+
+        # 6. Direct surface fallback (no execute tool) + initial tool-result delivery + query_error_no_fallback
+        p_dir = context.new_page()
+        p_dir.route("**/*", handle_route)
+        p_dir.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_dir.set_content(build_decision_graph_host_html(view_html, fixture, mock_mode="direct"))
+        p_dir.wait_for_function("() => window.__harness && window.__harness.inFlight === 0 && window.__harness.decisionLogCalls.length >= 1")
+        f_dir = next(f for f in p_dir.frames if f != p_dir.main_frame)
+        f_dir.locator("#loading-dot").wait_for(state="hidden")
+        assert f_dir.locator("#count-notes").inner_text() == "14"
+        assert f_dir.locator("#notice-banner").is_hidden()
+        dir_calls = p_dir.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
+        assert dir_calls[0] == "execute" and "decision_log" in dir_calls
+        assert dir_calls.count("execute") == 1, f"Expected surface to stick to direct after execute fallback: {dir_calls}"
+
+        # Also test refresh on direct surface
+        before_dir_refresh = p_dir.evaluate("() => window.__harness.decisionLogCalls.length")
+        f_dir.locator("#refresh-btn").click()
+        p_dir.wait_for_function("(n) => window.__harness.decisionLogCalls.length > n && window.__harness.inFlight === 0", arg=before_dir_refresh)
+        assert f_dir.locator("#count-notes").inner_text() == "14"
+        assert_decision_graph_sandbox_and_readonly(p_dir, f_dir)
+        p_dir.close()
+
+        # 6b. Initial tool-result delivery + real error never triggers fallback or leaks raw JSON
+        p_tr = context.new_page()
+        p_tr.route("**/*", handle_route)
+        p_tr.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_tr.set_content(
+            build_decision_graph_host_html(
+                view_html, fixture, mock_mode="query_error_no_fallback", init_tool_name="magistr_context"
+            )
+        )
+        p_tr.wait_for_function("() => window.__harness && window.__harness.initializedSent && window.__harness.initializedAck")
+        log_with_missing_dep = json.loads(json.dumps(fixture["logs"][0]))
+        log_with_missing_dep["notes"][0]["dependencies"] = [999]
+        p_tr.evaluate(
+            "(log) => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { value: log, source: { kind: 'native', label: 'decision_log' } } } })",
+            log_with_missing_dep,
+        )
+        p_tr.wait_for_function("() => window.__harness.inFlight === 0 && window.__harness.planGetCalls.length >= 2")
+        f_tr = next(f for f in p_tr.frames if f != p_tr.main_frame)
+        assert f_tr.locator("#count-notes").inner_text() == "14"
+        f_tr.locator("#detail-body [data-jump-note='999']").click()
+        f_tr.locator("#notice-banner").wait_for(state="visible")
+        notice_txt = f_tr.locator("#notice-message").inner_text()
+        assert "No note #999 found." in notice_txt and "{" not in notice_txt and "error_kind" not in notice_txt, notice_txt
+        assert "Stopped after this response" not in notice_txt and "replay the script" not in notice_txt, notice_txt
+        tr_tool_names = p_tr.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
+        assert "execute" not in tr_tool_names, f"Real query error triggered execute fallback: {tr_tool_names}"
+        assert_decision_graph_sandbox_and_readonly(p_tr, f_tr)
+        p_tr.close()
+
+        # 6c. Missing-note decision_get error in execute mode surfaces clean receipt message (never composition boilerplate)
+        p_exec_err = context.new_page()
+        p_exec_err.route("**/*", handle_route)
+        p_exec_err.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_exec_err.set_content(
+            build_decision_graph_host_html(
+                view_html, fixture, mock_mode="execute", init_tool_name="context"
+            )
+        )
+        p_exec_err.wait_for_function("() => window.__harness && window.__harness.initializedSent && window.__harness.initializedAck")
+        p_exec_err.evaluate(
+            "(log) => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { value: log, source: { kind: 'native', label: 'decision_log' } } } })",
+            log_with_missing_dep,
+        )
+        p_exec_err.wait_for_function("() => window.__harness.inFlight === 0 && window.__harness.planGetCalls.length >= 2")
+        f_exec_err = next(f for f in p_exec_err.frames if f != p_exec_err.main_frame)
+        assert f_exec_err.locator("#count-notes").inner_text() == "14"
+        f_exec_err.locator("#detail-body [data-jump-note='999']").click()
+        f_exec_err.locator("#notice-banner").wait_for(state="visible")
+        exec_notice_txt = f_exec_err.locator("#notice-message").inner_text()
+        assert "No note #999 found." in exec_notice_txt, exec_notice_txt
+        for forbidden in ("Stopped after this response", "replay the script", "{", "error_kind", "operation_failed"):
+            assert forbidden not in exec_notice_txt, f"Leaked {forbidden!r} in execute notice: {exec_notice_txt}"
+        exec_tool_names = p_exec_err.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
+        assert exec_tool_names and all(n == "execute" for n in exec_tool_names), (
+            f"Unexpected fallback tool calls in execute error mode: {exec_tool_names}"
+        )
+        assert_decision_graph_sandbox_and_readonly(p_exec_err, f_exec_err)
+        p_exec_err.close()
+        checks["decision_graph_dual_surface_fallback"] = True
+
+        # 7. 1,000-note scale log + virtualization + keyboard navigation
+        p_scale = context.new_page()
+        p_scale.set_viewport_size({"width": 1280, "height": 820})
+        p_scale.route("**/*", handle_route)
+        p_scale.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_scale.set_content(build_decision_graph_host_html(view_html, scale_fixture, mock_mode="execute", mock_delay_ms=15))
+        p_scale.wait_for_function(
+            "() => window.__harness && window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length >= 2 && window.__harness.planGetCalls.length >= 3"
+        )
+        f_scale = next(f for f in p_scale.frames if f != p_scale.main_frame)
+        f_scale.locator("#loading-dot").wait_for(state="hidden")
+
+        assert f_scale.locator("#count-notes").inner_text() == "1000"
+        dom_row_count = f_scale.evaluate("() => document.querySelectorAll('.note-row').length")
+        assert 5 <= dom_row_count < 80, f"Expected virtualized DOM row count < 80 for 1,000 notes, got {dom_row_count}"
+
+        scale_stats = p_scale.evaluate(
+            """() => {
+              const allIds = [];
+              window.__harness.planGetCalls.forEach((c) => {
+                (c.ids || []).forEach((id) => allIds.push(id));
+              });
+              return {
+                maxInFlight: window.__harness.maxInFlight,
+                planStatusCount: window.__harness.planStatusCalls.length,
+                getCalls: window.__harness.planGetCalls.map((c) => (c.ids || []).length),
+                allGetIds: allIds
+              };
+            }"""
+        )
+        assert scale_stats["maxInFlight"] <= 4, scale_stats
+        assert scale_stats["planStatusCount"] >= 2, scale_stats
+        assert all(1 <= n <= 20 for n in scale_stats["getCalls"]), scale_stats
+        assert len(scale_stats["allGetIds"]) == len(set(scale_stats["allGetIds"])) == 45, (
+            f"Unexpected duplicate/missing scale plan_get IDs: {scale_stats['allGetIds']}"
+        )
+
+        # Keyboard navigation on 1,000-note log
+        f_scale.locator(".note-row[data-note='1']").click()
+        assert f_scale.locator("#detail-note-number").inner_text() == "#1"
+        f_scale.locator("#graph-scroll").press("ArrowDown")
+        assert f_scale.locator("#detail-note-number").inner_text() == "#2"
+        f_scale.locator("#graph-scroll").press("PageDown")
+        assert f_scale.locator("#detail-note-number").inner_text() == "#12"
+        f_scale.locator("#graph-scroll").press("End")
+        assert f_scale.locator("#detail-note-number").inner_text() == "#1000"
+        assert f_scale.evaluate("() => document.querySelectorAll('.note-row').length") < 80
+        f_scale.locator("#graph-scroll").press("Home")
+        assert f_scale.locator("#detail-note-number").inner_text() == "#1"
+        f_scale.locator("#graph-scroll").press("p")
+        assert f_scale.locator("#filter-pinned").get_attribute("aria-pressed") == "true"
+        assert f_scale.evaluate("() => document.querySelectorAll('.filtered-row').length") == 15
+        f_scale.locator("#graph-scroll").press("p")
+        assert f_scale.locator("#filter-all").get_attribute("aria-pressed") == "true"
+        assert f_scale.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 2")
+        checks["decision_graph_1000_note_scale_and_keyboard"] = True
+
+        assert_decision_graph_sandbox_and_readonly(p_scale, f_scale)
+        p_scale.close()
+
+        assert not network_requests, f"External network requests detected: {network_requests}"
+        assert not page_errors, f"Uncaught page errors detected: {page_errors}"
+        checks["zero_network_and_storage"] = True
+        checks["read_only_native_view"] = True
+
+        browser.close()
+
+    receipt = {
+        "schema": 1,
+        "suite": "decision-graph",
+        "renderer": renderer,
+        "renderer_version": renderer_version,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "uri": "ui://magistr/decision-graph.html",
+        "html_sha256": sha256_bytes(view_bytes),
+        "html_bytes": len(view_bytes),
+        "viewports": viewports,
+        "images": images,
+        "checks": checks,
+        "passed": all(checks.values()),
+    }
+    if capture_dir is not None and write_receipt:
+        (capture_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return receipt
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -3482,7 +5207,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--suite",
-        choices=["overview", "inline-cards", "plan-board", "all"],
+        choices=["overview", "inline-cards", "plan-board", "decision-graph", "all"],
         default="all",
         help="Which MCP App view verification suite to run (default: all)",
     )
@@ -3515,15 +5240,24 @@ def main() -> int:
         )
         return 0
 
+    if args.suite == "decision-graph":
+        receipt = run_decision_graph_checks(args.capture_dir, write_receipt=True)
+        print(
+            f"PASS: MCP App decision graph verified ({receipt['renderer']} {receipt['renderer_version']}, "
+            f"decision-graph.html {receipt['html_bytes']} bytes, {len(receipt['checks'])} checks)"
+        )
+        return 0
+
     overview_receipt = run_overview_checks(args.capture_dir, write_receipt=False)
     inline_receipt = run_inline_cards_checks(args.capture_dir, write_receipt=False)
     plan_board_receipt = run_plan_board_checks(args.capture_dir, write_receipt=False)
+    decision_graph_receipt = run_decision_graph_checks(args.capture_dir, write_receipt=False)
     if args.capture_dir is not None:
         combined = {
             "schema": 1,
             "suite": "all",
-            "renderer": plan_board_receipt["renderer"],
-            "renderer_version": plan_board_receipt["renderer_version"],
+            "renderer": decision_graph_receipt["renderer"],
+            "renderer_version": decision_graph_receipt["renderer_version"],
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "overview": {
                 "html_sha256": overview_receipt["html_sha256"],
@@ -3539,25 +5273,34 @@ def main() -> int:
                 "html_bytes": plan_board_receipt["html_bytes"],
                 "checks": plan_board_receipt["checks"],
             },
+            "decision_graph": {
+                "html_sha256": decision_graph_receipt["html_sha256"],
+                "html_bytes": decision_graph_receipt["html_bytes"],
+                "checks": decision_graph_receipt["checks"],
+            },
             "viewports": {
                 **overview_receipt["viewports"],
                 **inline_receipt["viewports"],
                 **plan_board_receipt["viewports"],
+                **decision_graph_receipt["viewports"],
             },
             "images": {
                 **overview_receipt["images"],
                 **inline_receipt["images"],
                 **plan_board_receipt["images"],
+                **decision_graph_receipt["images"],
             },
             "checks": {
                 **{f"overview.{k}": v for k, v in overview_receipt["checks"].items()},
                 **{f"inline_cards.{k}": v for k, v in inline_receipt["checks"].items()},
                 **{f"plan_board.{k}": v for k, v in plan_board_receipt["checks"].items()},
+                **{f"decision_graph.{k}": v for k, v in decision_graph_receipt["checks"].items()},
             },
             "passed": (
                 overview_receipt["passed"]
                 and inline_receipt["passed"]
                 and plan_board_receipt["passed"]
+                and decision_graph_receipt["passed"]
             ),
         }
         (args.capture_dir / "receipt.json").write_text(json.dumps(combined, indent=2) + "\n", encoding="utf-8")
@@ -3565,14 +5308,16 @@ def main() -> int:
         len(overview_receipt["checks"])
         + len(inline_receipt["checks"])
         + len(plan_board_receipt["checks"])
+        + len(decision_graph_receipt["checks"])
     )
     print(
-        f"PASS: MCP App overview, inline cards, and plan board verified "
-        f"({plan_board_receipt['renderer']} {plan_board_receipt['renderer_version']}, "
+        f"PASS: MCP App overview, inline cards, plan board, and decision graph verified "
+        f"({decision_graph_receipt['renderer']} {decision_graph_receipt['renderer_version']}, "
         f"overview {overview_receipt['html_bytes']} bytes, "
         f"check-card {inline_receipt['views']['check-card.html']['html_bytes']} bytes, "
         f"step-receipt {inline_receipt['views']['step-receipt.html']['html_bytes']} bytes, "
         f"plan-board {plan_board_receipt['html_bytes']} bytes, "
+        f"decision-graph {decision_graph_receipt['html_bytes']} bytes, "
         f"{total_checks} checks)"
     )
     return 0
