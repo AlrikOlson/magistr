@@ -675,3 +675,82 @@ fn read_only_reader_beside_the_sole_writer_reads_across_a_checkpoint() {
         .expect("integrity");
     assert_eq!(integrity, "ok");
 }
+
+#[test]
+fn blob_hydrates_existing_and_returns_none_when_missing() {
+    let dir = tempfile::tempdir().expect("directory");
+    let mut db = writer(&dir);
+    let op = db
+        .append(&change(b"before text", &[0, 255, 1]))
+        .expect("op")
+        .op;
+    let before_hash = &op.files[0].before_hash;
+    let after_hash = &op.files[0].after_hash;
+    assert_eq!(
+        db.blob(before_hash).expect("before blob"),
+        Some(FileContent::Text("before text".to_owned()))
+    );
+    assert_eq!(
+        db.blob(after_hash).expect("after blob"),
+        Some(FileContent::Binary(vec![0, 255, 1]))
+    );
+    assert_eq!(db.blob(&"0".repeat(64)).expect("missing blob"), None);
+    for invalid in ["", "not-a-hash", &"A".repeat(64)] {
+        assert!(matches!(
+            db.blob(invalid),
+            Err(JournalError::InvalidInput(_))
+        ));
+    }
+}
+
+#[test]
+fn blob_survives_undo_while_retained_and_returns_none_after_eviction() {
+    let dir = tempfile::tempdir().expect("directory");
+    let a = vec![b'a'; 64];
+    let b = vec![b'b'; 64];
+    let c = vec![b'c'; 64];
+    let compressed = zstd::stream::encode_all(a.as_slice(), 0)
+        .expect("compress")
+        .len();
+    let mut options = JournalDbOptions::new(dir.path().join("journal.db"));
+    options.cap_bytes = (compressed * 2) as u64;
+    let mut db = JournalDb::open(options).expect("journal");
+    let first = db.append(&change(&a, &b)).expect("first").op;
+    let mut undo = change(&b, &a);
+    undo.undo_of = Some(vec![first.seq]);
+    db.append(&undo).expect("undo");
+    let before_hash = &first.files[0].before_hash;
+    let after_hash = &first.files[0].after_hash;
+    assert_eq!(
+        db.blob(before_hash).expect("retained after undo"),
+        Some(FileContent::decode(a))
+    );
+    assert_eq!(
+        db.blob(after_hash).expect("retained after undo"),
+        Some(FileContent::decode(b))
+    );
+    let newest = db.append(&change(&c, &c)).expect("evicting op").op;
+    assert_eq!(
+        db.blob(&newest.files[0].before_hash).expect("newest blob"),
+        Some(FileContent::decode(c))
+    );
+    assert!(
+        db.blob(before_hash).expect("evicted query").is_none()
+            || db.blob(after_hash).expect("evicted query").is_none()
+    );
+}
+
+#[test]
+fn blob_reports_corrupt_compressed_or_mismatched_payload() {
+    let dir = tempfile::tempdir().expect("directory");
+    let mut db = writer(&dir);
+    let op = db.append(&change(b"before", b"after")).expect("op").op;
+    let hash = &op.files[0].before_hash;
+    db.connection()
+        .execute("UPDATE blobs SET zstd=x'0001',bytes=2 WHERE hash=?", [hash])
+        .expect("corrupt codec");
+    assert!(matches!(
+        db.blob(hash),
+        Err(JournalError::CorruptBlob { .. })
+    ));
+}

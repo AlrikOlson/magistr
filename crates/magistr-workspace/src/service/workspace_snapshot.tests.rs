@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
+    changed_symbols::{FileLevelReason, FileSymbolDetail, SymbolChangeKind},
     commands::{EditInput, EditOp},
+    contracts::ErrorKind,
     file_content::FileContent,
     snapshot::{ChangeKind, MutationStatus, SelectionPolicy, SnapshotError, SnapshotValidation},
 };
@@ -113,5 +115,143 @@ async fn the_service_refuses_a_snapshot_of_another_workspace() {
         matches!(refused, SnapshotError::ForeignWorkspace { .. }),
         "{refused}"
     );
+    let retain_refused = service
+        .retain_snapshot(&foreign)
+        .expect_err("foreign retain refused");
+    assert_eq!(retain_refused.kind, ErrorKind::PathOutsideWorkspace);
+    let own = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("own snapshot");
+    let diff_refused = service
+        .changed_symbols(&foreign, &own)
+        .await
+        .expect_err("foreign diff refused");
+    assert_eq!(diff_refused.kind, ErrorKind::PathOutsideWorkspace);
+    let diff_after_refused = service
+        .changed_symbols(&own, &foreign)
+        .await
+        .expect_err("foreign after diff refused");
+    assert_eq!(diff_after_refused.kind, ErrorKind::PathOutsideWorkspace);
+    service.shutdown().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn changed_symbols_uses_retained_blobs_journal_history_and_reports_missing_content() {
+    let dir = workspace();
+    std::fs::create_dir_all(dir.path().join("src")).expect("src");
+    std::fs::write(
+        dir.path().join("src/retained.rs"),
+        "pub fn alpha() -> i32 { 1 }\n",
+    )
+    .expect("retained");
+    std::fs::write(dir.path().join("src/removed.rs"), "pub fn old_fn() {}\n").expect("removed");
+    std::fs::write(
+        dir.path().join("src/unretained.rs"),
+        "pub fn beta() -> i32 { 1 }\n",
+    )
+    .expect("unretained");
+
+    let service = WorkspaceService::open(options(dir.path()))
+        .await
+        .expect("owner");
+    let before = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("before");
+    service.retain_snapshot(&before).expect("retain before");
+
+    std::fs::write(
+        dir.path().join("src/retained.rs"),
+        "pub fn alpha(x: i32) -> i32 { x + 2 }\n",
+    )
+    .expect("edit retained");
+    std::fs::remove_file(dir.path().join("src/removed.rs")).expect("delete removed");
+
+    let mid = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("mid");
+    let report_retained = service
+        .changed_symbols(&before, &mid)
+        .await
+        .expect("diff before->mid");
+    assert_eq!(report_retained.files.len(), 2);
+    assert!(matches!(
+        &report_retained.files[0].detail,
+        FileSymbolDetail::Symbols { removed, .. } if removed.len() == 1 && removed[0].name == "old_fn"
+    ));
+    assert!(matches!(
+        &report_retained.files[1].detail,
+        FileSymbolDetail::Symbols { changed, .. }
+            if changed.len() == 1 && changed[0].change == SymbolChangeKind::SignatureAndBodyChanged
+    ));
+
+    let session = service.new_session().expect("session");
+    {
+        use crate::journal::{JournalFileChange, JournalFileKind, JournalOpInit};
+        let mut journal = service.journal.lock().await;
+        journal
+            .append(&JournalOpInit {
+                tool: "edit".into(),
+                args_hash: "args".into(),
+                session_id: session.id().into(),
+                files: vec![JournalFileChange {
+                    kind: JournalFileKind::Write,
+                    path: "src/unretained.rs".into(),
+                    before: FileContent::Text("pub fn beta() -> i32 { 1 }\n".into()),
+                    after: FileContent::Text("pub fn beta() -> i32 { 9 }\n".into()),
+                }],
+                undo_of: None,
+            })
+            .expect("journal append");
+    }
+    std::fs::write(
+        dir.path().join("src/unretained.rs"),
+        "pub fn beta() -> i32 { 9 }\n",
+    )
+    .expect("edit unretained");
+    std::fs::write(
+        dir.path().join("src/retained.rs"),
+        "pub fn alpha(x: i32) -> i32 { x + 3 }\n",
+    )
+    .expect("external drift");
+
+    let after = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after");
+    let report_after = service
+        .changed_symbols(&mid, &after)
+        .await
+        .expect("diff mid->after");
+    assert_eq!(report_after.files.len(), 2);
+    assert_eq!(report_after.files[0].path, "src/retained.rs");
+    assert!(matches!(
+        &report_after.files[0].detail,
+        FileSymbolDetail::FileLevel {
+            reason: FileLevelReason::MissingEarlierContent,
+            ..
+        }
+    ));
+    assert_eq!(report_after.files[1].path, "src/unretained.rs");
+    assert!(matches!(
+        &report_after.files[1].detail,
+        FileSymbolDetail::Symbols { changed, .. }
+            if changed.len() == 1 && changed[0].name == "beta" && changed[0].change == SymbolChangeKind::BodyChanged
+    ));
+
+    // Retain `after`, delete files from disk, and verify identical/retained diffs still succeed.
+    service.retain_snapshot(&after).expect("retain after");
+    std::fs::remove_file(dir.path().join("src/retained.rs")).expect("rm retained");
+    std::fs::remove_file(dir.path().join("src/unretained.rs")).expect("rm unretained");
+
+    let report_from_blobs = service
+        .changed_symbols(&before, &after)
+        .await
+        .expect("diff before->after via retained blobs");
+    assert_eq!(report_from_blobs.files.len(), 3);
+    let empty_report = service
+        .changed_symbols(&after, &after)
+        .await
+        .expect("identical snapshots");
+    assert!(empty_report.files.is_empty());
+
     service.shutdown().await.expect("clean shutdown");
 }

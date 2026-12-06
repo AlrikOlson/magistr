@@ -165,3 +165,72 @@ fn explicit_ignored_files_are_bound_and_excluded_directories_are_not_silently_em
     fs::create_dir(root.path().join("empty")).unwrap();
     assert!(capture(root.path(), &["empty"]).covers(&capture(root.path(), &["empty"])));
 }
+
+#[test]
+fn retain_content_stores_text_blobs_and_survives_live_overwrites_and_deletions() {
+    let root = fixture();
+    fs::write(root.path().join("src/bin.dat"), b"\x00\x01\x02binary").unwrap();
+    let oversized = vec![b'x'; SnapshotBlobStore::MAX_FILE_BYTES + 1];
+    fs::write(root.path().join("big.txt"), &oversized).unwrap();
+
+    let before = capture(root.path(), &[]);
+    let lib_entry = before.manifest.entries.get("src/lib.rs").unwrap().clone();
+    let readme_entry = before.manifest.entries.get("README.md").unwrap().clone();
+    let bin_entry = before.manifest.entries.get("src/bin.dat").unwrap().clone();
+    let big_entry = before.manifest.entries.get("big.txt").unwrap().clone();
+
+    before.retain_content().unwrap();
+
+    assert_eq!(
+        SourceSnapshot::retained(root.path(), &before.revision()).unwrap(),
+        Some(before.clone())
+    );
+
+    // Overwrite and delete live files after retention.
+    fs::write(root.path().join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
+    fs::remove_file(root.path().join("README.md")).unwrap();
+
+    let blobs = SnapshotBlobStore::open(root.path());
+    assert_eq!(
+        blobs.get(&lib_entry.digest).unwrap(),
+        Some(b"pub fn unchanged() {}\n".to_vec())
+    );
+    assert_eq!(
+        blobs.get(&readme_entry.digest).unwrap(),
+        Some(b"before\n".to_vec())
+    );
+    assert!(!blobs.has(&bin_entry.digest), "binary files are not cached");
+    assert!(
+        !blobs.has(&big_entry.digest),
+        "oversized text files are not cached"
+    );
+}
+
+#[test]
+fn retain_content_skips_drifted_or_vanished_files_without_corrupting_digests() {
+    let root = fixture();
+    fs::write(root.path().join("src/same_len.rs"), "original").unwrap();
+    fs::write(root.path().join("src/diff_len.rs"), "short").unwrap();
+
+    let before = capture(root.path(), &[]);
+    let same_len_digest = before.manifest.entries["src/same_len.rs"].digest.clone();
+    let diff_len_digest = before.manifest.entries["src/diff_len.rs"].digest.clone();
+    let readme_digest = before.manifest.entries["README.md"].digest.clone();
+    let lib_digest = before.manifest.entries["src/lib.rs"].digest.clone();
+
+    // Mutate or remove live files before retain_content runs.
+    fs::write(root.path().join("src/same_len.rs"), "drifted!").unwrap();
+    fs::write(root.path().join("src/diff_len.rs"), "much longer now").unwrap();
+    fs::remove_file(root.path().join("README.md")).unwrap();
+
+    before.retain_content().unwrap();
+
+    let blobs = SnapshotBlobStore::open(root.path());
+    assert!(!blobs.has(&same_len_digest));
+    assert!(!blobs.has(&diff_len_digest));
+    assert!(!blobs.has(&readme_digest));
+    assert_eq!(
+        blobs.get(&lib_digest).unwrap(),
+        Some(b"pub fn unchanged() {}\n".to_vec())
+    );
+}

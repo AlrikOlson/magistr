@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -12,6 +13,10 @@ use super::{
     WorkspaceOpenError, WorkspaceOpenOptions, WorkspaceSession, journal_list,
 };
 use crate::{
+    changed_symbols::{
+        ChangedSymbolsReport, diff_snapshots, is_non_text_entry, is_sha256_hex, read_live_matching,
+        symbol_language,
+    },
     commands::{
         EditInput, FilesInput, UndoInput, UndoRow, WorkspaceCommands, WriteInput, WriteReport,
     },
@@ -20,6 +25,7 @@ use crate::{
     contracts::{ErrorKind, Freshness, WorkspaceError, WorkspaceResponse},
     diagnostics::{JournalRow, TraceRecorder},
     execution::{ProcessExecutor, RunInput, RunRow, WorkspaceRun},
+    file_content::FileContent,
     index::{
         IndexOptions, WorkspaceIndex,
         watch::{NetworkDetection, WatchMode},
@@ -35,8 +41,8 @@ use crate::{
         RecordedRead, from_read_response, from_search_response,
     },
     snapshot::{
-        MutationReceipt, SelectionPolicy, SnapshotError, SnapshotValidation, SourceSnapshot,
-        WorkspaceIdentity,
+        ChangeKind, EntryKind, ManifestEntry, MutationReceipt, SelectionPolicy, SnapshotBlobStore,
+        SnapshotError, SnapshotValidation, SourceSnapshot, WorkspaceIdentity,
     },
     source_languages::SourceLanguages,
     transaction::FormatterOptions,
@@ -586,6 +592,71 @@ impl WorkspaceService {
         snapshot.validate_against(&self.identity())
     }
 
+    /// Persist `snapshot` and retain eligible captured text files in the
+    /// workspace's content-addressed snapshot blob store.
+    pub fn retain_snapshot(&self, snapshot: &SourceSnapshot) -> Result<(), WorkspaceError> {
+        ensure_workspace_snapshot(snapshot, &self.identity())?;
+        snapshot.retain_content().map_err(map_snapshot_error)
+    }
+
+    /// Compare two snapshots of this workspace and report per-symbol changes.
+    pub async fn changed_symbols(
+        &self,
+        before: &SourceSnapshot,
+        after: &SourceSnapshot,
+    ) -> Result<ChangedSymbolsReport, WorkspaceError> {
+        let identity = self.identity();
+        ensure_workspace_snapshot(before, &identity)?;
+        ensure_workspace_snapshot(after, &identity)?;
+
+        let blobs = SnapshotBlobStore::open(&self.root);
+        let mut resolved = HashMap::new();
+        let mut missing_digests = BTreeSet::new();
+
+        for change in before.manifest.changes_to(&after.manifest) {
+            let before_entry = before.manifest.entries.get(&change.path);
+            let after_entry = after.manifest.entries.get(&change.path);
+            if before_entry.is_some_and(is_non_text_entry)
+                || after_entry.is_some_and(is_non_text_entry)
+                || symbol_language(&change.path).is_none()
+            {
+                continue;
+            }
+            for entry in collect_change_entries(change.kind, before_entry, after_entry) {
+                resolve_local_entry(
+                    &self.root,
+                    &blobs,
+                    &change.path,
+                    entry,
+                    &mut resolved,
+                    &mut missing_digests,
+                )?;
+            }
+        }
+
+        if !missing_digests.is_empty() {
+            let journal = self.journal.lock().await;
+            for digest in missing_digests {
+                match journal.blob(&digest) {
+                    Ok(Some(content)) => {
+                        resolved.insert(digest, content);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        return Err(WorkspaceError::new(
+                            ErrorKind::EngineUnavailable,
+                            format!("cannot read snapshot history from journal: {error}"),
+                        ));
+                    }
+                }
+            }
+        }
+
+        Ok(diff_snapshots(&self.root, before, after, &mut |digest| {
+            resolved.get(digest).cloned()
+        }))
+    }
+
     /// The truthful receipt of journal op `seq`, read from its resolved
     /// intent; `None` when no such op exists. The journal writer is borrowed
     /// only for the read.
@@ -651,6 +722,12 @@ impl WorkspaceService {
     #[must_use]
     pub fn index_task(&self) -> Option<IndexBuildTask> {
         IndexBuildTask::since_open(&self.index.status(), self.opened_at_ms)
+    }
+
+    /// The derived index owned by this workspace.
+    #[must_use]
+    pub fn index(&self) -> &WorkspaceIndex {
+        &self.index
     }
 
     /// The derived index's own progress row — cache progress, never a
@@ -869,6 +946,76 @@ async fn compose_extensions(
         #[cfg(all(feature = "sandbox", feature = "lang-pack"))]
         lang_packs,
     }
+}
+
+fn ensure_workspace_snapshot(
+    snapshot: &SourceSnapshot,
+    identity: &WorkspaceIdentity,
+) -> Result<(), WorkspaceError> {
+    if !snapshot.identity.same_workspace(identity) {
+        return Err(map_snapshot_error(SnapshotError::ForeignWorkspace {
+            expected: snapshot.identity.root.clone(),
+            actual: identity.root.clone(),
+        }));
+    }
+    Ok(())
+}
+
+fn map_snapshot_error(error: SnapshotError) -> WorkspaceError {
+    let kind = match &error {
+        SnapshotError::ForeignWorkspace { .. } => ErrorKind::PathOutsideWorkspace,
+        SnapshotError::InvalidInput { .. } | SnapshotError::NonUtf8Path(_) => {
+            ErrorKind::PatternInvalid
+        }
+        SnapshotError::SelectionTruncated { .. } => ErrorKind::BudgetTooSmall,
+        SnapshotError::UnsupportedCertification(_) => ErrorKind::ConfigPolicyDenied,
+        SnapshotError::RootMissing(_)
+        | SnapshotError::Generation(_)
+        | SnapshotError::Io { .. }
+        | SnapshotError::ChangedDuringCapture(_)
+        | SnapshotError::ExportMismatch(_) => ErrorKind::EngineUnavailable,
+    };
+    WorkspaceError::new(kind, error.to_string())
+}
+
+fn collect_change_entries<'a>(
+    kind: ChangeKind,
+    before: Option<&'a ManifestEntry>,
+    after: Option<&'a ManifestEntry>,
+) -> Vec<&'a ManifestEntry> {
+    match kind {
+        ChangeKind::Added => after.into_iter().collect(),
+        ChangeKind::Removed => before.into_iter().collect(),
+        ChangeKind::Modified => before.into_iter().chain(after).collect(),
+    }
+}
+
+fn resolve_local_entry(
+    root: &Path,
+    blobs: &SnapshotBlobStore,
+    rel_path: &str,
+    entry: &ManifestEntry,
+    resolved: &mut HashMap<String, FileContent>,
+    missing_digests: &mut BTreeSet<String>,
+) -> Result<(), WorkspaceError> {
+    if entry.kind != EntryKind::Text || !is_sha256_hex(&entry.digest) {
+        return Ok(());
+    }
+    if resolved.contains_key(&entry.digest) || missing_digests.contains(&entry.digest) {
+        return Ok(());
+    }
+    if let Some(content) = read_live_matching(root, rel_path, entry) {
+        resolved.insert(entry.digest.clone(), content);
+        return Ok(());
+    }
+    if entry.size <= SnapshotBlobStore::MAX_FILE_BYTES as u64
+        && let Some(bytes) = blobs.get(&entry.digest).map_err(map_snapshot_error)?
+    {
+        resolved.insert(entry.digest.clone(), FileContent::decode(bytes));
+        return Ok(());
+    }
+    missing_digests.insert(entry.digest.clone());
+    Ok(())
 }
 
 #[cfg(test)]

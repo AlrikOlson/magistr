@@ -12,6 +12,7 @@
 //! observations agreed; an isolated [`SourceExport`] is the one path to
 //! [`Consistency::Immutable`] inputs. Consumption by workflow checks belongs
 //! to `arch-14-verification-receipts`.
+mod blob_store;
 mod capture;
 mod change_kind;
 mod consistency;
@@ -32,6 +33,7 @@ mod source_manifest;
 mod source_snapshot;
 mod workspace_identity;
 
+pub use blob_store::SnapshotBlobStore;
 pub use change_kind::ChangeKind;
 pub use consistency::Consistency;
 pub use entry_kind::EntryKind;

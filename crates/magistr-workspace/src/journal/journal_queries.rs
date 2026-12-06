@@ -258,12 +258,8 @@ impl<'a> JournalQueries<'a> {
             .map_err(|_| JournalError::CorruptRecord("metadata is not UTF-8".to_owned()))
     }
 
-    fn blob(&mut self, hash: &str) -> Result<Option<FileContent>, JournalError> {
-        if hash.len() != 64
-            || !hash
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
+    pub(super) fn blob(&mut self, hash: &str) -> Result<Option<FileContent>, JournalError> {
+        if !is_sha256_hex(hash) {
             return Err(JournalError::CorruptBlob {
                 hash: hash.to_owned(),
                 reason: "invalid SHA-256 address".to_owned(),
@@ -323,6 +319,13 @@ impl<'a> JournalQueries<'a> {
         }
         Ok(Some(content))
     }
+}
+
+pub(super) fn is_sha256_hex(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn validate_limit(limit: usize) -> Result<(), JournalError> {

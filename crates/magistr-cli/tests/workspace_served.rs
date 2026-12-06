@@ -1450,3 +1450,351 @@ async fn served_read_uses_anonymous_fallback_session_and_preserves_explicit_read
         .await
         .expect("clean shutdown");
 }
+
+async fn wait_for_index_build(client: &Client) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let task = client
+            .peer()
+            .get_task(GetTaskParams::new("index/build"))
+            .await
+            .expect("tasks/get");
+        if task.task.status() == TaskStatus::Completed {
+            break;
+        }
+        assert_eq!(task.task.status(), TaskStatus::Working, "{task:?}");
+        assert!(Instant::now() < deadline, "{task:?}");
+        let interval = task.task.task.poll_interval_ms.unwrap_or(200);
+        tokio::time::sleep(Duration::from_millis(interval)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn served_changed_symbols_reports_magistr_edits_and_external_edits_end_to_end() {
+    use magistr_workspace::{
+        changed_symbols::{FileLevelReason, FileSymbolDetail, SymbolChangeKind},
+        commands::{EditInput, EditOp},
+        snapshot::SelectionPolicy,
+    };
+
+    let dir = workspace(&[
+        (
+            "src/magistr_edited.rs",
+            "pub fn compute(x: i32) -> i32 {\n    x + 1\n}\n",
+        ),
+        (
+            "src/sig.rs",
+            "pub fn alpha(a: i32) -> i32 {\n    a + 1\n}\n\npub fn unchanged() -> i32 {\n    0\n}\n",
+        ),
+        ("src/gone.rs", "pub fn old_helper() {}\n"),
+        ("README.md", "# Initial\n"),
+    ]);
+    let root = dir.path();
+    let service = open(root, &[("watcher.mode", json!("off"))]).await;
+    let before = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("before");
+    service.retain_snapshot(&before).expect("retain before");
+
+    // Real Magistr `edit` on `.rs` adding a symbol and changing body of another.
+    let session = service.admit_session("editor").expect("session");
+    let mut edit_rs = EditInput::new(EditOp::ReplaceText);
+    edit_rs.file = Some("src/magistr_edited.rs".into());
+    edit_rs.old = Some("pub fn compute(x: i32) -> i32 {\n    x + 1\n}".into());
+    edit_rs.new = Some(
+        "pub fn compute(x: i32) -> i32 {\n    x + 2\n}\n\npub fn added_by_magistr() -> i32 {\n    7\n}"
+            .into(),
+    );
+    edit_rs.auto_apply = true;
+    assert!(matches!(
+        service.edit(&edit_rs, &session).await,
+        WorkspaceResponse::Success { .. }
+    ));
+
+    // External edits outside Magistr.
+    write(
+        root,
+        "src/sig.rs",
+        "pub fn alpha(a: i32, b: i32) -> i32 {\n    a + 1\n}\n\npub fn unchanged() -> i32 {\n    0\n}\n",
+    );
+    write(root, "README.md", "# Updated outside Magistr\n");
+    std::fs::remove_file(root.join("src/gone.rs")).expect("remove gone.rs");
+    write(root, "src/added.rs", "pub fn external_add() {}\n");
+
+    let mid = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("mid");
+    let report = service
+        .changed_symbols(&before, &mid)
+        .await
+        .expect("changed_symbols before->mid");
+    assert_eq!(report.files.len(), 5);
+
+    let edited = report
+        .files
+        .iter()
+        .find(|f| f.path == "src/magistr_edited.rs")
+        .expect("magistr_edited.rs");
+    assert!(matches!(
+        &edited.detail,
+        FileSymbolDetail::Symbols { added, removed, changed, .. }
+            if removed.is_empty()
+                && added.iter().any(|s| s.name == "added_by_magistr")
+                && changed.len() == 1
+                && changed[0].name == "compute"
+                && changed[0].change == SymbolChangeKind::BodyChanged
+    ));
+    let sig = report
+        .files
+        .iter()
+        .find(|f| f.path == "src/sig.rs")
+        .expect("sig.rs");
+    assert!(matches!(
+        &sig.detail,
+        FileSymbolDetail::Symbols { added, removed, changed, .. }
+            if added.is_empty()
+                && removed.is_empty()
+                && changed.len() == 1
+                && changed[0].name == "alpha"
+                && changed[0].change == SymbolChangeKind::SignatureChanged
+    ));
+    let readme = report
+        .files
+        .iter()
+        .find(|f| f.path == "README.md")
+        .expect("README.md");
+    assert!(matches!(
+        readme.detail,
+        FileSymbolDetail::FileLevel {
+            reason: FileLevelReason::UnsupportedLanguage,
+            ..
+        }
+    ));
+    let gone = report
+        .files
+        .iter()
+        .find(|f| f.path == "src/gone.rs")
+        .expect("gone.rs");
+    assert!(matches!(
+        &gone.detail,
+        FileSymbolDetail::Symbols { removed, .. }
+            if removed.len() == 1 && removed[0].name == "old_helper"
+    ));
+    let added = report
+        .files
+        .iter()
+        .find(|f| f.path == "src/added.rs")
+        .expect("added.rs");
+    assert!(matches!(
+        &added.detail,
+        FileSymbolDetail::Symbols { added, .. }
+            if added.len() == 1 && added[0].name == "external_add"
+    ));
+
+    // Unretained `mid` snapshot followed by external edit reports MissingEarlierContent.
+    write(
+        root,
+        "src/sig.rs",
+        "pub fn alpha(a: i32, b: i32) -> i32 {\n    a + 99\n}\n\npub fn unchanged() -> i32 {\n    0\n}\n",
+    );
+    let after = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after");
+    let missing = service
+        .changed_symbols(&mid, &after)
+        .await
+        .expect("changed_symbols mid->after");
+    assert_eq!(missing.files.len(), 1);
+    assert_eq!(missing.files[0].path, "src/sig.rs");
+    assert!(matches!(
+        missing.files[0].detail,
+        FileSymbolDetail::FileLevel {
+            reason: FileLevelReason::MissingEarlierContent,
+            ..
+        }
+    ));
+
+    Arc::try_unwrap(service)
+        .ok()
+        .expect("sole handle")
+        .shutdown()
+        .await
+        .expect("clean shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn served_edit_write_files_and_undo_update_the_index_before_reply() {
+    let dir = workspace(&[("src/app.ts", APP_TS)]);
+    let service = open(dir.path(), &[("watcher.mode", json!("off"))]).await;
+    let (client, server) = serve(&service, TestClient::plain()).await;
+    wait_for_index_build(&client).await;
+    let initial_status = service.index_status();
+    assert!(!initial_status.refresh_pending);
+    assert!(initial_status.generation > 0);
+
+    // 1. `edit` updates existing symbol body and adds `freshlyAdded`: next call sees it immediately.
+    let edited = call(
+        &client,
+        "edit",
+        json!({
+            "op": "replace_text",
+            "file": "src/app.ts",
+            "old": "export function app(): number {\n  return 1;\n}",
+            "new": "export function app(): number {\n  return 42;\n}\n\nexport function freshlyAdded(): number {\n  return 7;\n}"
+        }),
+    )
+    .await;
+    assert_eq!(edited["ok"], true, "{edited}");
+    assert!(!service.index_status().refresh_pending);
+    assert!(service.index_status().generation > initial_status.generation);
+
+    let read_fresh = call(
+        &client,
+        "read",
+        json!({"file": "src/app.ts", "symbol": "freshlyAdded"}),
+    )
+    .await;
+    assert_eq!(read_fresh["ok"], true, "{read_fresh}");
+    assert_eq!(read_fresh["results"][0]["symbol"]["name"], "freshlyAdded");
+    assert_eq!(
+        read_fresh["results"][0]["range"],
+        json!({"start": 5, "end": 7})
+    );
+    assert!(read_fresh.to_string().contains("return 7;"));
+
+    let refs_fresh = call(
+        &client,
+        "search",
+        json!({"query": "freshlyAdded", "mode": "references"}),
+    )
+    .await;
+    assert_eq!(refs_fresh["ok"], true, "{refs_fresh}");
+    let hits = refs_fresh["results"][0]["hits"]
+        .as_array()
+        .expect("reference hits");
+    assert_eq!(refs_fresh["results"][0]["file"], "src/app.ts");
+    assert!(
+        hits.iter().any(|hit| hit["line"] == 5
+            && hit["kind"] == "definition"
+            && hit["confidence"] == "high"),
+        "{refs_fresh}"
+    );
+
+    // 2. `write` creates `src/new_mod.ts`, then `files` deletes it: both reflect immediately.
+    let written = call(
+        &client,
+        "write",
+        json!({
+            "path": "src/new_mod.ts",
+            "content": "import { freshlyAdded } from \"./app\";\n\nexport function newHelper(): number {\n  return freshlyAdded();\n}\n"
+        }),
+    )
+    .await;
+    assert_eq!(written["ok"], true, "{written}");
+    let read_helper = call(
+        &client,
+        "read",
+        json!({"file": "src/new_mod.ts", "symbol": "newHelper"}),
+    )
+    .await;
+    assert_eq!(read_helper["ok"], true, "{read_helper}");
+    assert_eq!(read_helper["results"][0]["symbol"]["name"], "newHelper");
+    assert_eq!(
+        read_helper["results"][0]["range"],
+        json!({"start": 3, "end": 5})
+    );
+
+    let deleted = call(
+        &client,
+        "files",
+        json!({"op": "delete", "from": "src/new_mod.ts"}),
+    )
+    .await;
+    assert_eq!(deleted["ok"], true, "{deleted}");
+    let missing_read = call(
+        &client,
+        "read",
+        json!({"file": "src/new_mod.ts", "symbol": "newHelper"}),
+    )
+    .await;
+    assert_eq!(
+        error_code(&missing_read),
+        "FILE_NOT_FOUND",
+        "{missing_read}"
+    );
+    let indexed_deleted = service
+        .index()
+        .file("src/new_mod.ts")
+        .expect("index query after delete");
+    assert!(indexed_deleted.rows.is_empty());
+    assert!(!indexed_deleted.truncated);
+    let indexed_files = service
+        .index()
+        .files(None, 100)
+        .expect("index files listing");
+    assert!(
+        indexed_files
+            .rows
+            .iter()
+            .all(|file| file.path != "src/new_mod.ts")
+    );
+    assert!(!indexed_files.truncated);
+    let refs_deleted = call(
+        &client,
+        "search",
+        json!({"query": "newHelper", "mode": "references"}),
+    )
+    .await;
+    assert_eq!(refs_deleted["ok"], true, "{refs_deleted}");
+    assert_eq!(refs_deleted["results"], json!([]));
+
+    // 3. `script` write updates the index immediately, and `undo` reverts both `script` and `edit`.
+    let scripted = call(
+        &client,
+        "script",
+        json!({
+            "dryRun": false,
+            "source": "workspace.edit.queue({file: 'src/app.ts', old: 'return 7;', new: 'return 7;\\n}\\n\\nexport function scriptAdded(): number {\\n  return 9;'}); return true;"
+        }),
+    )
+    .await;
+    assert_eq!(scripted["ok"], true, "{scripted}");
+    assert_eq!(scripted["results"][1]["applied"], true, "{scripted}");
+    let read_script = call(
+        &client,
+        "read",
+        json!({"file": "src/app.ts", "symbol": "scriptAdded"}),
+    )
+    .await;
+    assert_eq!(read_script["ok"], true, "{read_script}");
+    assert_eq!(read_script["results"][0]["symbol"]["name"], "scriptAdded");
+
+    // Rewind script, delete (restores new_mod.ts), write (removes new_mod.ts), and edit on src/app.ts.
+    let rewound = call(&client, "undo", json!({"steps": 4})).await;
+    assert_eq!(rewound["ok"], true, "{rewound}");
+    let missing_symbol = call(
+        &client,
+        "read",
+        json!({"file": "src/app.ts", "symbol": "freshlyAdded"}),
+    )
+    .await;
+    assert_eq!(
+        error_code(&missing_symbol),
+        "SYMBOL_NOT_FOUND",
+        "{missing_symbol}"
+    );
+    let restored_app = call(
+        &client,
+        "read",
+        json!({"file": "src/app.ts", "symbol": "app"}),
+    )
+    .await;
+    assert_eq!(restored_app["ok"], true, "{restored_app}");
+    assert_eq!(
+        restored_app["results"][0]["range"],
+        json!({"start": 1, "end": 3})
+    );
+    assert!(restored_app.to_string().contains("return 1;"));
+
+    close(client, server, service).await;
+}

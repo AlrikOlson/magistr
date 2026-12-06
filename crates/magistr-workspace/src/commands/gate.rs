@@ -6,10 +6,11 @@ use serde_json::Value;
 
 use crate::{
     contracts::{EnvelopeVersion, ErrorKind, Freshness, WorkspaceError, WorkspaceResponse},
+    index::WorkspaceIndex,
     query::budget,
     transaction::{
-        FileDisposition, FilePreview, FormatMode, TransactionChange, TransactionOutcome,
-        TransactionRequest, TransactionStatus, WorkspaceTransactions,
+        FileDisposition, FilePreview, FileResult, FormatMode, TransactionChange,
+        TransactionOutcome, TransactionRequest, TransactionStatus, WorkspaceTransactions,
     },
     workspace_policy::WorkspacePolicy,
 };
@@ -109,7 +110,34 @@ pub(super) async fn run(
         return success(rows, gate.budget, notes);
     }
     let outcome = transactions.apply(prepared, &token).await;
+    sync_applied_paths(service.index, &outcome.files).await;
     report(reads, outcome, &changes, gate.budget, notes)
+}
+
+/// Synchronously update the derived index for every file whose transaction
+/// outcome applied on disk, before returning the write reply; fall back to
+/// scheduling a background refresh if synchronous indexing fails or any file
+/// ended in an indeterminate state.
+pub(super) async fn sync_applied_paths(index: Option<&WorkspaceIndex>, files: &[FileResult]) {
+    let Some(index) = index else {
+        return;
+    };
+    let has_indeterminate = files
+        .iter()
+        .any(|file| file.disposition == FileDisposition::Indeterminate);
+    let paths: Vec<String> = files
+        .iter()
+        .filter(|file| file.disposition == FileDisposition::Applied)
+        .map(|file| file.preview.path.clone())
+        .collect();
+    let sync_failed = if paths.is_empty() {
+        false
+    } else {
+        index.sync_paths(&paths).await.is_err()
+    };
+    if sync_failed || has_indeterminate {
+        index.request_refresh();
+    }
 }
 
 /// Whether operation and size gates ask for an additional confirmation.

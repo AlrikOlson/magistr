@@ -1,10 +1,11 @@
 //! Durable source observations and scope comparison share the snapshot owner.
 //! Receipts keep a revision reference; this archive retains the path-level proof.
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use super::{SnapshotError, SourceSnapshot, WorkspaceIdentity};
+use super::blob_store::sha256_hex;
+use super::{EntryKind, SnapshotBlobStore, SnapshotError, SourceSnapshot, WorkspaceIdentity};
 
 fn archive(root: &Path) -> PathBuf {
     root.join(".magistr/workspace/source-snapshots")
@@ -56,6 +57,55 @@ impl SourceSnapshot {
         std::fs::File::open(&directory)
             .and_then(|file| file.sync_all())
             .map_err(|error| failure(&directory, error))?;
+        Ok(())
+    }
+
+    /// Retain the manifest and cache eligible captured text files in the bounded
+    /// blob store, skipping files that drifted or vanished since capture.
+    pub fn retain_content(&self) -> Result<(), SnapshotError> {
+        self.retain()?;
+        let blobs = SnapshotBlobStore::open(&self.identity.root);
+        for (rel_path, entry) in &self.manifest.entries {
+            if entry.kind != EntryKind::Text
+                || entry.digest.is_empty()
+                || entry.size > SnapshotBlobStore::MAX_FILE_BYTES as u64
+                || !crate::paths::is_safe_relative(rel_path)
+                || blobs.has(&entry.digest)
+            {
+                continue;
+            }
+            let absolute = self.identity.root.join(rel_path);
+            let Ok(meta) = std::fs::symlink_metadata(&absolute) else {
+                continue;
+            };
+            if !meta.file_type().is_file()
+                || meta.len() != entry.size
+                || meta.len() > SnapshotBlobStore::MAX_FILE_BYTES as u64
+            {
+                continue;
+            }
+            let Ok(file) = crate::source_open::open_source(&self.identity.root, &absolute) else {
+                continue;
+            };
+            if !file
+                .metadata()
+                .is_ok_and(|opened| opened.file_type().is_file() && opened.len() == entry.size)
+            {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            if file
+                .take((SnapshotBlobStore::MAX_FILE_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+                .is_err()
+                || bytes.len() > SnapshotBlobStore::MAX_FILE_BYTES
+            {
+                continue;
+            }
+            if sha256_hex(&bytes) == entry.digest {
+                blobs.put(&entry.digest, &bytes)?;
+            }
+        }
         Ok(())
     }
 

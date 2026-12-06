@@ -224,6 +224,9 @@ async fn restore(
     };
     let token = prepared.confirmation_token().to_owned();
     let outcome = transactions.apply(prepared, &token).await;
+    if !bookkeeping {
+        super::gate::sync_applied_paths(service.index, &outcome.files).await;
+    }
     notes.extend(outcome.notes.iter().cloned());
     let rows: Vec<WriteReport> = outcome
         .files

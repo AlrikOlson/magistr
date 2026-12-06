@@ -135,6 +135,12 @@ impl WorkspaceIndex {
     pub fn request_refresh(&self) {
         self.shared.request_refresh();
     }
+
+    /// Synchronously update the derived index for `paths` so subsequent reads
+    /// and searches observe applied workspace writes without waiting for a scan.
+    pub async fn sync_paths(&self, paths: &[String]) -> Result<(), IndexError> {
+        super::sync::sync_paths(&self.shared, paths).await
+    }
     pub fn symbols(
         &self,
         prefix: &str,

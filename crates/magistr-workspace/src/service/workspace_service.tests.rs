@@ -718,3 +718,137 @@ async fn read_record_persists_across_restarts_tracks_edits_and_enforces_fifo_bou
 
     service.shutdown().await.expect("third shutdown");
 }
+
+fn changed_file_detail<'a>(
+    report: &'a ChangedSymbolsReport,
+    path: &str,
+) -> &'a crate::changed_symbols::FileSymbolDetail {
+    &report
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .unwrap_or_else(|| panic!("missing changed file {path}"))
+        .detail
+}
+
+#[tokio::test]
+async fn changed_symbols_reports_magistr_and_external_edits_retained_and_missing_content() {
+    use crate::changed_symbols::{FileLevelReason, FileSymbolDetail, SymbolChangeKind};
+    let dir = workspace();
+    std::fs::create_dir_all(dir.path().join("src")).expect("src");
+    std::fs::write(
+        dir.path().join("src/sig.rs"),
+        "pub fn alpha(a: i32) -> i32 {\n    a + 1\n}\n\npub fn unchanged() -> i32 {\n    0\n}\n",
+    )
+    .expect("sig.rs");
+    std::fs::write(
+        dir.path().join("src/body.rs"),
+        "pub fn compute(x: i32) -> i32 {\n    x + 1\n}\n",
+    )
+    .expect("body.rs");
+    std::fs::write(dir.path().join("src/gone.rs"), "pub fn old_helper() {}\n").expect("gone.rs");
+    std::fs::write(dir.path().join("README.md"), "# Initial\n").expect("README.md");
+
+    let service = WorkspaceService::open(options(dir.path()))
+        .await
+        .expect("owner");
+    let before = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("before snapshot");
+    service.retain_snapshot(&before).expect("retain before");
+
+    // Magistr edit on unsupported `.md` (worker-free harness; source-language edits run in magistr-cli).
+    let session = service.admit_session("editor").expect("session");
+    let mut edit_md = EditInput::new(crate::commands::EditOp::ReplaceText);
+    edit_md.file = Some("README.md".into());
+    edit_md.old = Some("# Initial".into());
+    edit_md.new = Some("# Updated".into());
+    edit_md.auto_apply = true;
+    assert!(matches!(
+        service.edit(&edit_md, &session).await,
+        WorkspaceResponse::Success { .. }
+    ));
+
+    // External edits outside Magistr: signature change, body change + added symbol, deletion, addition.
+    std::fs::write(
+        dir.path().join("src/sig.rs"),
+        "pub fn alpha(a: i32, b: i32) -> i32 {\n    a + 1\n}\n\npub fn unchanged() -> i32 {\n    0\n}\n",
+    )
+    .expect("edit sig.rs");
+    std::fs::write(
+        dir.path().join("src/body.rs"),
+        "pub fn compute(x: i32) -> i32 {\n    x + 2\n}\n\npub fn added_fn() -> i32 {\n    7\n}\n",
+    )
+    .expect("edit body.rs");
+    std::fs::remove_file(dir.path().join("src/gone.rs")).expect("delete gone.rs");
+    std::fs::write(dir.path().join("src/fresh.rs"), "pub fn fresh() {}\n").expect("add fresh.rs");
+
+    let mid = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("mid snapshot");
+    let report = service
+        .changed_symbols(&before, &mid)
+        .await
+        .expect("changed_symbols before->mid");
+    assert_eq!(report.files.len(), 5);
+    assert!(matches!(
+        changed_file_detail(&report, "README.md"),
+        FileSymbolDetail::FileLevel {
+            reason: FileLevelReason::UnsupportedLanguage,
+            ..
+        }
+    ));
+    assert!(matches!(
+        changed_file_detail(&report, "src/sig.rs"),
+        FileSymbolDetail::Symbols { added, removed, changed, .. }
+            if added.is_empty()
+                && removed.is_empty()
+                && changed.len() == 1
+                && changed[0].name == "alpha"
+                && changed[0].change == SymbolChangeKind::SignatureChanged
+    ));
+    assert!(matches!(
+        changed_file_detail(&report, "src/body.rs"),
+        FileSymbolDetail::Symbols { added, removed, changed, .. }
+            if removed.is_empty()
+                && added.iter().any(|s| s.name == "added_fn")
+                && changed.len() == 1
+                && changed[0].name == "compute"
+                && changed[0].change == SymbolChangeKind::BodyChanged
+    ));
+    assert!(matches!(
+        changed_file_detail(&report, "src/gone.rs"),
+        FileSymbolDetail::Symbols { removed, added, changed, .. }
+            if added.is_empty() && changed.is_empty() && removed.len() == 1 && removed[0].name == "old_helper"
+    ));
+    assert!(matches!(
+        changed_file_detail(&report, "src/fresh.rs"),
+        FileSymbolDetail::Symbols { added, removed, changed, .. }
+            if removed.is_empty() && changed.is_empty() && added.len() == 1 && added[0].name == "fresh"
+    ));
+
+    // Unretained `mid` snapshot followed by external write loses earlier content for `src/sig.rs`.
+    std::fs::write(
+        dir.path().join("src/sig.rs"),
+        "pub fn alpha(a: i32, b: i32) -> i32 {\n    a + 99\n}\n\npub fn unchanged() -> i32 {\n    0\n}\n",
+    )
+    .expect("second external edit");
+    let after = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after snapshot");
+    let unretained = service
+        .changed_symbols(&mid, &after)
+        .await
+        .expect("changed_symbols mid->after");
+    assert_eq!(unretained.files.len(), 1);
+    assert_eq!(unretained.files[0].path, "src/sig.rs");
+    assert!(matches!(
+        unretained.files[0].detail,
+        FileSymbolDetail::FileLevel {
+            reason: FileLevelReason::MissingEarlierContent,
+            ..
+        }
+    ));
+
+    service.shutdown().await.expect("shutdown");
+}

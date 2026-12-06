@@ -306,6 +306,7 @@ impl Coordinator {
             // A partial walk cannot establish absence. Keep previous rows for
             // later reconciliation; queries still revalidate each candidate.
             if !selection.truncated {
+                let mut admitted = Selection::admission(&finish.root);
                 let mut after = None;
                 loop {
                     let files = cache.files_page(after.as_deref(), 256)?;
@@ -314,7 +315,11 @@ impl Coordinator {
                     }
                     after = files.last().map(|f| f.path.clone());
                     for file in files {
-                        if !selection.paths.contains(&file.path) {
+                        if !selection.paths.contains(&file.path)
+                            && (!admitted(&file.path)
+                                || !std::fs::symlink_metadata(finish.root.join(&file.path))
+                                    .is_ok_and(|meta| meta.file_type().is_file()))
+                        {
                             cache.remove(&file.path)?;
                         }
                     }

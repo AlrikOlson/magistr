@@ -29,6 +29,22 @@ pub(crate) fn is_owner_path(path: &Path) -> bool {
     false
 }
 
+/// Require a non-empty forward-slash relative path composed solely of normal segments.
+/// Rejects backslashes, NUL bytes, empty/`.`/`..` segments, and platform prefixes or roots.
+pub(crate) fn is_safe_relative(relative: &str) -> bool {
+    if relative.is_empty()
+        || relative.contains('\\')
+        || relative.contains('\0')
+        || relative
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return false;
+    }
+    let mut components = Path::new(relative).components().peekable();
+    components.peek().is_some() && components.all(|c| matches!(c, Component::Normal(_)))
+}
+
 #[cfg(test)]
 #[path = "paths.tests.rs"]
 mod tests;

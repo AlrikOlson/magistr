@@ -9,6 +9,7 @@ mod selection;
 mod service;
 mod shared;
 mod status;
+mod sync;
 mod validation_budget;
 pub mod watch;
 pub use error::IndexError;

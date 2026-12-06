@@ -181,6 +181,18 @@ impl JournalDb {
         let snapshot = db.unchecked_transaction()?;
         JournalQueries::new(&snapshot).candidates(query)
     }
+
+    /// Hydrate one content-addressed blob by SHA-256 digest, or `None` if absent or evicted.
+    pub fn blob(&self, hash: &str) -> Result<Option<FileContent>, JournalError> {
+        if !super::journal_queries::is_sha256_hex(hash) {
+            return Err(JournalError::InvalidInput(
+                "blob hash must be 64 lowercase hex characters".to_owned(),
+            ));
+        }
+        let db = self.connection();
+        let snapshot = db.unchecked_transaction()?;
+        JournalQueries::new(&snapshot).blob(hash)
+    }
 }
 
 fn validate_append(op: &JournalOpInit) -> Result<(), JournalError> {
