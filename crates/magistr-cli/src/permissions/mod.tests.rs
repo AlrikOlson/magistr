@@ -289,6 +289,74 @@ fn evaluate_check_command_no_match() {
     assert_eq!(decision.action, ProfileAction::Ask);
 }
 
+#[test]
+fn evaluate_run_command_check_command_auto_approves_and_misses_safely() {
+    let checks = vec!["cargo test --workspace".to_string()];
+    let allowed = evaluate(
+        "run_command",
+        &serde_json::json!({"CommandLine": "cargo test --workspace"}),
+        PermissionProfile::Cautious,
+        &[],
+        &checks,
+    );
+    assert_eq!(allowed.action, ProfileAction::Allow);
+    assert!(matches!(allowed.reason, DecisionReason::BatchApproval(_)));
+
+    let refused = evaluate(
+        "run_command",
+        &serde_json::json!({"CommandLine": "rm -rf /"}),
+        PermissionProfile::Cautious,
+        &[],
+        &checks,
+    );
+    assert_eq!(refused.action, ProfileAction::Ask);
+}
+
+#[test]
+fn evaluate_command_title_with_command_line_batch_approves_check_command() {
+    let checks = vec!["cargo test".to_string()];
+    let allowed = evaluate(
+        "cargo test",
+        &serde_json::json!({ "CommandLine": "cargo test" }),
+        PermissionProfile::Cautious,
+        &[],
+        &checks,
+    );
+    assert_eq!(allowed.action, ProfileAction::Allow);
+    assert_eq!(allowed.risk, RiskLevel::Low);
+    assert!(matches!(allowed.reason, DecisionReason::BatchApproval(_)));
+
+    let refused = evaluate(
+        "rm -rf /",
+        &serde_json::json!({ "CommandLine": "rm -rf /" }),
+        PermissionProfile::Cautious,
+        &[],
+        &checks,
+    );
+    assert_eq!(refused.action, ProfileAction::Ask);
+    assert_eq!(refused.risk, RiskLevel::High);
+}
+
+#[test]
+fn evaluate_mcp_tool_with_command_line_is_not_batch_approved_or_downgraded() {
+    let checks = vec!["cargo test".to_string()];
+    for input in [
+        serde_json::json!({ "CommandLine": "echo hi" }),
+        serde_json::json!({ "CommandLine": "cargo test" }),
+    ] {
+        let decision = evaluate(
+            "Run mcp_other_exec",
+            &input,
+            PermissionProfile::Cautious,
+            &[],
+            &checks,
+        );
+        assert_eq!(decision.risk, RiskLevel::Medium, "{input}");
+        assert_eq!(decision.action, ProfileAction::Ask, "{input}");
+        assert_eq!(decision.reason, DecisionReason::ProfileDefault, "{input}");
+    }
+}
+
 // ── DecisionReason Display ─────────────────────────────────────
 
 #[test]

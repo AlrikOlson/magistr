@@ -12,6 +12,27 @@ fn backend_flag_resolve_acp_explicit() {
     assert_eq!(result.unwrap(), crate::agent::Backend::Acp);
 }
 
+#[test]
+fn backend_flag_resolve_auto_reports_all_supported_agents_when_missing() {
+    let path = tempfile::tempdir().expect("empty PATH directory");
+    if !crate::in_env::in_env(&[
+        ("PATH", Some(path.path().as_os_str())),
+        ("HOME", None),
+        ("USERPROFILE", None),
+        ("LOCALAPPDATA", None),
+    ]) {
+        return;
+    }
+    let inputs = crate::config::inputs::ProjectInputs::from_lookup("/proj", |_| None);
+    let error = BackendFlag::Auto
+        .resolve(&inputs)
+        .expect_err("no agent binary on empty PATH");
+    assert!(error.contains("Claude Code"), "{error}");
+    assert!(error.contains("Codex"), "{error}");
+    assert!(error.contains("GitHub Copilot"), "{error}");
+    assert!(error.contains("Antigravity"), "{error}");
+}
+
 // ── parse_backend_str() — tests env var parsing without mutating env ─
 
 #[test]

@@ -248,3 +248,218 @@ fn in_binary_spawns_this_executable_as_the_acp_agent() {
     assert_eq!(runtime.auth, AuthMethod::Implicit);
     assert_eq!(runtime.provider_id(), "scripted");
 }
+
+// ── Antigravity ─────────────────────────────────────────────
+
+#[test]
+fn explicit_antigravity_resolves_to_agy_acp_without_auth_probing() {
+    let runtime = AgentRuntime::detect_with(
+        Some("antigravity"),
+        |name| (name == "agy").then(|| PathBuf::from("/fixture/agy")),
+        |_| panic!("Antigravity checks auth at startup"),
+    )
+    .expect("Antigravity runtime");
+    assert_eq!(runtime.path, PathBuf::from("/fixture/agy"));
+    assert_eq!(runtime.args, vec!["acp"]);
+    assert_eq!(runtime.auth, AuthMethod::Antigravity);
+    assert_eq!(runtime.provider_id(), "antigravity");
+    assert_eq!(runtime.provider_label(), "Antigravity");
+    assert_eq!(
+        AgentRuntime::provider_label_for("antigravity"),
+        "Antigravity"
+    );
+    assert_eq!(AuthMethod::Antigravity.label(), "Antigravity CLI");
+}
+
+#[test]
+fn automatic_detection_places_antigravity_after_copilot_and_before_implicit_claude() {
+    let all_except = |skip: &'static str| {
+        move |name: &str| {
+            (name != skip && ["claude", "codex", "copilot", "agy"].contains(&name))
+                .then(|| PathBuf::from("/fixture").join(name))
+        }
+    };
+
+    // Authenticated Claude and Codex still outrank Copilot and Antigravity.
+    let claude_direct = AgentRuntime::detect_with(None, all_except(""), |_| AuthMethod::CliLogin)
+        .expect("authenticated Claude");
+    assert_eq!(claude_direct.provider_id(), "claude");
+
+    let codex = AgentRuntime::detect_with(None, all_except(""), |_| AuthMethod::Implicit)
+        .expect("Codex before Copilot and Antigravity");
+    assert_eq!(codex.provider_id(), "codex");
+
+    // Without Codex or direct Claude auth, Copilot precedes Antigravity.
+    let copilot = AgentRuntime::detect_with(None, all_except("codex"), |_| AuthMethod::Implicit)
+        .expect("Copilot before Antigravity");
+    assert_eq!(copilot.provider_id(), "copilot");
+
+    // When preferred providers are absent, Antigravity is selected ahead of implicit Claude.
+    let agy_over_implicit = AgentRuntime::detect_with(
+        None,
+        |name| matches!(name, "claude" | "agy").then(|| PathBuf::from("/fixture").join(name)),
+        |_| AuthMethod::Implicit,
+    )
+    .expect("Antigravity before implicit Claude");
+    assert_eq!(agy_over_implicit.provider_id(), "antigravity");
+    assert_eq!(agy_over_implicit.args, vec!["acp"]);
+    assert_eq!(agy_over_implicit.auth, AuthMethod::Antigravity);
+
+    let agy_only = AgentRuntime::detect_with(
+        None,
+        |name| (name == "agy").then(|| PathBuf::from("/fixture/agy")),
+        |_| panic!("no Claude binary to probe"),
+    )
+    .expect("Antigravity only");
+    assert_eq!(agy_only.provider_id(), "antigravity");
+}
+
+#[test]
+fn antigravity_missing_binary_error_mentions_gemini_bin() {
+    let explicit_err = AgentRuntime::detect_with(
+        Some("antigravity"),
+        |_| None,
+        |_| panic!("no auth probe when agy is missing"),
+    )
+    .expect_err("missing agy binary")
+    .to_string();
+    assert!(explicit_err.contains("not found on PATH"), "{explicit_err}");
+    assert!(explicit_err.contains("~/.gemini/bin"), "{explicit_err}");
+    assert!(explicit_err.contains("Antigravity"), "{explicit_err}");
+
+    let auto_err = AgentRuntime::detect_with(None, |_| None, |_| panic!("no binary"))
+        .expect_err("no agent installed")
+        .to_string();
+    assert!(auto_err.contains("Antigravity"), "{auto_err}");
+}
+
+#[test]
+fn find_antigravity_in_prefers_path_and_falls_back_by_platform() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // PATH wins over fallback installs.
+    let home_win = dir.path().join("home-win");
+    let win_gemini = home_win.join(".gemini").join("bin").join("agy.exe");
+    std::fs::create_dir_all(win_gemini.parent().unwrap()).unwrap();
+    std::fs::write(&win_gemini, "").unwrap();
+    let local_win = dir.path().join("local-win");
+    let win_programs = local_win
+        .join("Programs")
+        .join("antigravity")
+        .join("bin")
+        .join("agy.exe");
+    std::fs::create_dir_all(win_programs.parent().unwrap()).unwrap();
+    std::fs::write(&win_programs, "").unwrap();
+
+    let on_path = PathBuf::from("/on-path/agy");
+    assert_eq!(
+        find_antigravity_in(
+            &|name| (name == "agy").then(|| on_path.clone()),
+            Some(&home_win),
+            Some(&local_win),
+            true,
+        ),
+        Some(on_path.clone())
+    );
+
+    // Windows fallbacks when absent from PATH: ~/.gemini/bin/agy.exe then %LOCALAPPDATA%/Programs/antigravity/bin/agy.exe.
+    assert_eq!(
+        find_antigravity_in(&|_| None, Some(&home_win), Some(&local_win), true),
+        Some(win_gemini)
+    );
+    let empty_home = dir.path().join("empty-home");
+    assert_eq!(
+        find_antigravity_in(&|_| None, Some(&empty_home), Some(&local_win), true),
+        Some(win_programs)
+    );
+    assert_eq!(
+        find_antigravity_in(&|_| None, Some(&empty_home), Some(&empty_home), true),
+        None
+    );
+
+    // Unix fallbacks when absent from PATH: ~/.gemini/bin/agy then ~/.local/bin/agy.
+    let home_unix = dir.path().join("home-unix");
+    let unix_gemini = home_unix.join(".gemini").join("bin").join("agy");
+    let unix_local = home_unix.join(".local").join("bin").join("agy");
+    std::fs::create_dir_all(unix_local.parent().unwrap()).unwrap();
+    std::fs::write(&unix_local, "").unwrap();
+    assert_eq!(
+        find_antigravity_in(&|_| None, Some(&home_unix), None, false),
+        Some(unix_local)
+    );
+    std::fs::create_dir_all(unix_gemini.parent().unwrap()).unwrap();
+    std::fs::write(&unix_gemini, "").unwrap();
+    assert_eq!(
+        find_antigravity_in(&|_| None, Some(&home_unix), None, false),
+        Some(unix_gemini)
+    );
+    assert_eq!(
+        find_antigravity_in(&|_| None, Some(&empty_home), None, false),
+        None
+    );
+}
+
+#[test]
+fn detect_all_and_availability_include_antigravity() {
+    let only_agy = AgentRuntime::detect_all_with(
+        |name| (name == "agy").then(|| PathBuf::from("/tools/agy")),
+        |_| panic!("no Claude probe"),
+    );
+    assert_eq!(only_agy.len(), 1);
+    assert_eq!(only_agy[0].provider_id(), "antigravity");
+    assert_eq!(only_agy[0].args, vec!["acp"]);
+    assert_eq!(only_agy[0].auth, AuthMethod::Antigravity);
+
+    let all = AgentRuntime::detect_all_with(
+        |name| Some(PathBuf::from("/tools").join(name)),
+        |_| AuthMethod::CliLogin,
+    );
+    let providers: Vec<_> = all.iter().map(AgentRuntime::provider_id).collect();
+    assert_eq!(
+        providers,
+        vec!["claude", "codex", "ollama", "copilot", "antigravity"]
+    );
+
+    assert!(AgentRuntime::is_any_binary_available_with(
+        |name| name == "agy"
+    ));
+    assert!(!AgentRuntime::is_any_binary_available_with(|_| false));
+}
+
+#[test]
+fn env_fallback_detects_antigravity_from_temp_home_without_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let empty_path = dir.path().join("empty-path");
+    std::fs::create_dir_all(&empty_path).unwrap();
+    let home = dir.path().join("home");
+    let binary = if cfg!(windows) { "agy.exe" } else { "agy" };
+    let created = home.join(".gemini").join("bin").join(binary);
+    std::fs::create_dir_all(created.parent().unwrap()).unwrap();
+    std::fs::write(&created, "").unwrap();
+
+    if !crate::in_env::in_env(&[
+        ("PATH", Some(empty_path.as_os_str())),
+        ("HOME", Some(home.as_os_str())),
+        ("USERPROFILE", Some(home.as_os_str())),
+        ("LOCALAPPDATA", None),
+    ]) {
+        return;
+    }
+
+    let expected = PathBuf::from(std::env::var_os("HOME").expect("isolated HOME"))
+        .join(".gemini")
+        .join("bin")
+        .join(binary);
+    assert!(AgentRuntime::is_any_binary_available());
+    let runtime =
+        AgentRuntime::detect_for(&inputs(), Some("antigravity")).expect("tempdir agy fallback");
+    assert_eq!(runtime.path, expected);
+    assert_eq!(runtime.args, vec!["acp"]);
+    assert_eq!(runtime.auth, AuthMethod::Antigravity);
+    assert_eq!(runtime.provider_id(), "antigravity");
+    assert!(
+        AgentRuntime::detect_all_for(&inputs())
+            .iter()
+            .any(|rt| rt.provider_id() == "antigravity")
+    );
+}

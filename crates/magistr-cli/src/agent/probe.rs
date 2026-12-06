@@ -19,11 +19,29 @@ use super::types::config_options_from_acp;
 /// Maximum time to wait for the Initialized event from an agent.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Format probe failures so signed-out Antigravity errors surface login guidance.
+fn format_probe_error(provider: &str, error: String) -> String {
+    if provider == "antigravity" {
+        super::resolved_session_spec::format_antigravity_auth_error(&error).unwrap_or(error)
+    } else {
+        error
+    }
+}
+
 /// Probe a single agent runtime for its model list.
 ///
 /// Spawns a zero-turn ACP session: `connect → Initialized → close`.
 /// Returns the config options with `Model` category, or a visible discovery error.
 async fn probe_runtime(
+    runtime: &AgentRuntime,
+    root: &std::path::Path,
+) -> Result<Vec<AcpConfigOption>, String> {
+    probe_runtime_inner(runtime, root)
+        .await
+        .map_err(|error| format_probe_error(runtime.provider_id(), error))
+}
+
+async fn probe_runtime_inner(
     runtime: &AgentRuntime,
     root: &std::path::Path,
 ) -> Result<Vec<AcpConfigOption>, String> {

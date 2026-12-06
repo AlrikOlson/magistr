@@ -1135,8 +1135,10 @@ impl BackendFlag {
                 if let Some(backend) = inputs.agent_backend().and_then(Self::parse_backend_str) {
                     return backend.resolve(inputs);
                 }
-                crate::agent::detect_backend()
-                    .ok_or_else(|| "No agent backend available. Install Claude Code (the `claude` command):\n  curl -fsSL https://claude.ai/install.sh | bash".to_string())
+                crate::agent::detect_backend().ok_or_else(|| {
+                    "No agent backend available. Install Claude Code, Codex, GitHub Copilot, or Antigravity, then reopen Magistr. If one is already installed, check that its command is available in your terminal."
+                        .to_string()
+                })
             }
             Self::Acp => Ok(crate::agent::Backend::Acp),
         }

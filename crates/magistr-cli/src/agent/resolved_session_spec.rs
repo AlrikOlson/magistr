@@ -309,13 +309,15 @@ impl ResolvedSessionSpec {
                 self.model(),
             )
             .await?;
-        let translated =
-            super::translate_tools_for_runtime(&self.config.allowed_tools, &self.runtime.auth);
         let mut args = self.runtime.args.clone();
-        let mut seen = std::collections::HashSet::new();
-        for tool in translated {
-            if seen.insert(tool.clone()) {
-                args.push(format!("--allow-tool={tool}"));
+        if self.runtime.auth != super::AuthMethod::Antigravity {
+            let translated =
+                super::translate_tools_for_runtime(&self.config.allowed_tools, &self.runtime.auth);
+            let mut seen = std::collections::HashSet::new();
+            for tool in translated {
+                if seen.insert(tool.clone()) {
+                    args.push(format!("--allow-tool={tool}"));
+                }
             }
         }
         let mut transport = AcpTransport::new_with_args(
@@ -348,9 +350,11 @@ impl ResolvedSessionSpec {
             {
                 super::persistence::warn_history(&save_error);
             }
-            return Err(MagistrError::Acp(format!(
-                "Could not connect to the agent: {error}"
-            )));
+            return Err(connect_error_for_provider(
+                self.runtime.provider_id(),
+                self.runtime.provider_label(),
+                &error.to_string(),
+            ));
         }
         Ok(transport)
     }
@@ -502,3 +506,42 @@ fn add_native_connection(root: &Path, mut servers: Vec<McpServer>) -> Result<Vec
 #[cfg(test)]
 #[path = "resolved_session_spec.tests.rs"]
 mod tests;
+
+/// Format a provider connection failure for `ResolvedSessionSpec::connect_transport_checkpointed`.
+pub(crate) fn connect_error_for_provider(
+    provider: &str,
+    provider_label: &str,
+    detail: &str,
+) -> MagistrError {
+    let message = match provider {
+        "antigravity" => format_antigravity_auth_error(detail)
+            .unwrap_or_else(|| format!("Could not connect to Antigravity: {detail}")),
+        "claude" => format!("Could not connect to the agent: {detail}"),
+        _ => format!("Could not connect to {provider_label}: {detail}"),
+    };
+    MagistrError::Acp(message)
+}
+
+/// Format an Antigravity ACP error as a sign-in prompt when its detail indicates
+/// missing authentication, without asking for or touching Google credentials.
+pub(crate) fn format_antigravity_auth_error(detail: &str) -> Option<String> {
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("agy acp --login") {
+        return None;
+    }
+    const AUTH_SIGNALS: &[&str] = &[
+        "authentication required",
+        "-32000",
+        "not authenticated",
+        "unauthenticated",
+        "unauthorized",
+        "login required",
+        "please log in",
+        "not signed in",
+    ];
+    AUTH_SIGNALS.iter().any(|signal| lower.contains(signal)).then(|| {
+        format!(
+            "Antigravity needs sign-in before Magistr can run a session. Run `agy acp --login` in your terminal, then try again. ({detail})"
+        )
+    })
+}

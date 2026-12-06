@@ -71,6 +71,8 @@ pub(crate) async fn acp_handshake(
             .map_err(|e| AcpError::connection(format!("ACP initialize failed: {e}")))?;
         let agent_capabilities = init_response.agent_capabilities;
         let agent_meta = init_response.meta;
+        let session_meta =
+            effective_session_meta(inputs.session_meta.as_ref(), &agent_capabilities);
 
         let (session_id, config_options) = match inputs.session_mode {
             AcpSessionMode::Load { session_id } if agent_capabilities.load_session => {
@@ -80,7 +82,7 @@ pub(crate) async fn acp_handshake(
                     .send_request(
                         LoadSessionRequest::new(sid.clone(), inputs.cwd)
                             .mcp_servers(inputs.mcp_servers.to_vec())
-                            .meta(inputs.session_meta.clone()),
+                            .meta(session_meta.clone()),
                     )
                     .block_task()
                     .await
@@ -97,7 +99,7 @@ pub(crate) async fn acp_handshake(
             }
             AcpSessionMode::New => {
                 set_phase("session/new");
-                new_session(cx, inputs.cwd, inputs.mcp_servers, inputs.session_meta).await?
+                new_session(cx, inputs.cwd, inputs.mcp_servers, &session_meta).await?
             }
         };
         set_phase("session/configure");
@@ -176,3 +178,58 @@ async fn annotate_failure(
     };
     stderr_tail.attach(error)
 }
+
+/// Adapt session metadata for agent-advertised capabilities: when the peer
+/// advertises `antigravity.systemPrompt.append == true` and Magistr's session
+/// `system_prompt` is non-empty, also pass it as
+/// `_meta.antigravity.systemPrompt.append` while preserving existing keys.
+pub(crate) fn effective_session_meta(
+    session_meta: Option<&Meta>,
+    agent_capabilities: &AgentCapabilities,
+) -> Option<Meta> {
+    let append_supported = agent_capabilities
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("antigravity"))
+        .and_then(|value| value.get("systemPrompt"))
+        .and_then(|value| value.get("append"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let prompt = session_meta
+        .and_then(|meta| meta.get("magistr"))
+        .and_then(|value| value.get("session"))
+        .and_then(|value| value.get("system_prompt"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty());
+    let (true, Some(prompt)) = (append_supported, prompt) else {
+        return session_meta.cloned();
+    };
+    let mut meta = session_meta.cloned().unwrap_or_default();
+    let antigravity = ensure_object(&mut meta, "antigravity");
+    let system_prompt = ensure_object(antigravity, "systemPrompt");
+    system_prompt.insert(
+        "append".to_owned(),
+        serde_json::Value::String(prompt.to_owned()),
+    );
+    Some(meta)
+}
+
+fn ensure_object<'a>(
+    map: &'a mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> &'a mut serde_json::Map<String, serde_json::Value> {
+    let entry = map
+        .entry(key.to_owned())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !entry.is_object() {
+        *entry = serde_json::Value::Object(serde_json::Map::new());
+    }
+    match entry {
+        serde_json::Value::Object(obj) => obj,
+        _ => unreachable!("ensured object above"),
+    }
+}
+
+#[cfg(test)]
+#[path = "handshake.tests.rs"]
+mod tests;

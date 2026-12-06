@@ -21,6 +21,7 @@ use super::audit_log_path::audit_log_path;
 use super::audit_retention::AuditRetention;
 use super::auto_allow_rule::AutoAllowRule;
 use super::charter_store::CharterStore;
+use super::classify_risk::{magistr_mcp_public_tool, normalized_mcp_tool_name};
 use super::decision_reason::DecisionReason;
 use super::delegation_scope::DelegationScope;
 use super::evaluate::evaluate;
@@ -535,8 +536,14 @@ fn is_write_to_protected_file(
         Some(ToolKind::Edit | ToolKind::Delete | ToolKind::Move)
     ) || tool_name.eq_ignore_ascii_case("write")
         || tool_name.eq_ignore_ascii_case("edit")
+        || tool_name.eq_ignore_ascii_case("write_file")
+        || tool_name.eq_ignore_ascii_case("edit_file")
         || tool_name.eq_ignore_ascii_case("delete")
-        || tool_name.eq_ignore_ascii_case("move");
+        || tool_name.eq_ignore_ascii_case("move")
+        || matches!(
+            magistr_mcp_public_tool(tool_name).as_deref(),
+            Some("edit" | "write" | "files")
+        );
 
     if !is_write_tool {
         return false;
@@ -585,7 +592,7 @@ fn should_auto_approve(req: &RequestData, is_workflow: bool) -> bool {
     let title_lower = req.tool_title.to_ascii_lowercase();
     if matches!(
         title_lower.as_str(),
-        "write" | "edit" | "read" | "glob" | "grep"
+        "write" | "edit" | "read" | "glob" | "grep" | "write_file" | "edit_file" | "read_file"
     ) {
         return is_workflow;
     }
@@ -603,28 +610,30 @@ fn should_auto_approve(req: &RequestData, is_workflow: bool) -> bool {
     // `.mcp.json` (the agent runs the CLI under --strict-mcp-config), the
     // protected-path deny has already run, and an unanswered ask parks an
     // unattended loop until the transport's auto-approve timeout.
-    if let Some(name) = title_lower.strip_prefix("mcp__magistr__")
-        && crate::unified_mcp::is_public_tool(name)
+    if let Some(name) = magistr_mcp_public_tool(&req.tool_title)
+        && crate::unified_mcp::is_public_tool(&name)
     {
         return true;
     }
-    is_workflow && title_lower.starts_with("mcp__")
+    is_workflow && normalized_mcp_tool_name(&req.tool_title).is_some()
 }
 
 /// Check if a permission request is for a shell/bash command.
 ///
 /// Different backends use different names: "Bash" (Claude), "shell"
-/// (Copilot), or human-readable titles like "Check recent commits".
+/// (Copilot), "run_command" (Antigravity), or human-readable titles
+/// like "Check recent commits".
 fn is_shell_command(req: &RequestData) -> bool {
     if req.tool_kind.as_ref() == Some(&ToolKind::Execute) {
         return true;
     }
     let title = &req.tool_title;
-    if title == "Bash" || title.starts_with("shell") {
+    if title == "Bash" || title.starts_with("shell") || title == "run_command" {
         return true;
     }
     req.tool_input
         .get("command")
+        .or_else(|| req.tool_input.get("CommandLine"))
         .and_then(|v| v.as_str())
         .is_some()
 }
@@ -634,6 +643,7 @@ fn is_shell_command(req: &RequestData) -> bool {
 fn is_safe_shell_command(tool_input: &serde_json::Value) -> bool {
     let Some(command) = tool_input
         .get("command")
+        .or_else(|| tool_input.get("CommandLine"))
         .and_then(serde_json::Value::as_str)
         .filter(|command| !command.trim().is_empty())
     else {

@@ -90,3 +90,37 @@ async fn model_preview_reads_the_real_options_and_settles_without_a_prompt() {
         .unwrap()
         .unwrap();
 }
+
+#[test]
+fn format_probe_error_surfaces_antigravity_login_without_affecting_other_errors() {
+    let signed_out = format_probe_error(
+        "antigravity",
+        "Connection error: ACP session/new failed: -32000 Authentication required".into(),
+    );
+    assert!(signed_out.contains("agy acp --login"), "{signed_out}");
+    assert!(
+        signed_out.contains("-32000 Authentication required"),
+        "{signed_out}"
+    );
+
+    let non_auth = format_probe_error(
+        "antigravity",
+        "Connection error: ACP session/new failed: unknown flag".into(),
+    );
+    assert_eq!(
+        non_auth,
+        "Connection error: ACP session/new failed: unknown flag"
+    );
+
+    let already_logged = format_probe_error("antigravity", "Run `agy acp --login` first".into());
+    assert_eq!(already_logged, "Run `agy acp --login` first");
+
+    let claude = format_probe_error(
+        "claude",
+        "Connection error: ACP session/new failed: -32000 Authentication required".into(),
+    );
+    assert_eq!(
+        claude,
+        "Connection error: ACP session/new failed: -32000 Authentication required"
+    );
+}

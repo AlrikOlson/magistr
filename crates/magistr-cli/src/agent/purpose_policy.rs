@@ -40,8 +40,18 @@ impl PlanPolicy {
             .next()
             .unwrap_or_default()
             .trim();
+        if let Some(tool) = crate::permissions::classify_risk::magistr_mcp_public_tool(title) {
+            return ToolPermissions::for_plan_request().contains(&tool);
+        }
+        if crate::permissions::classify_risk::normalized_mcp_tool_name(title).is_some() {
+            return false;
+        }
         let name = title.rsplit("__").next().unwrap_or(title);
         ToolPermissions::for_plan_request().contains(name)
+            || matches!(
+                name,
+                "read_file" | "search_web" | "list_resources" | "read_resource"
+            )
     }
 }
 

@@ -158,3 +158,140 @@ async fn an_explicit_model_wins_over_a_preferred_one() {
         &[("model".to_owned(), FABLE.to_owned())]
     );
 }
+
+#[derive(Default)]
+struct ObservedSessionMeta {
+    new_meta: std::sync::Mutex<Option<Meta>>,
+    load_meta: std::sync::Mutex<Option<Meta>>,
+}
+
+fn spawn_system_prompt_agent(
+    append_capability: Option<bool>,
+    supports_load: bool,
+) -> (
+    agent_client_protocol::Channel,
+    std::sync::Arc<ObservedSessionMeta>,
+    tokio::task::JoinHandle<Result<(), agent_client_protocol::Error>>,
+) {
+    use agent_client_protocol::schema::ProtocolVersion;
+    use agent_client_protocol::schema::v1::{
+        AgentCapabilities, InitializeRequest, InitializeResponse, LoadSessionRequest,
+        LoadSessionResponse, NewSessionRequest, NewSessionResponse,
+    };
+    use agent_client_protocol::{Agent, Channel, on_receive_request};
+
+    let (client_end, agent_end) = Channel::duplex();
+    let observed = std::sync::Arc::new(ObservedSessionMeta::default());
+    let task = tokio::spawn({
+        let observed = std::sync::Arc::clone(&observed);
+        Agent
+            .builder()
+            .name("system-prompt-agent")
+            .on_receive_request(
+                async move |_req: InitializeRequest, responder, _cx| {
+                    let mut caps = AgentCapabilities::new().load_session(supports_load);
+                    if let Some(append) = append_capability {
+                        let mut caps_meta = Meta::new();
+                        caps_meta.insert(
+                            "antigravity".to_owned(),
+                            serde_json::json!({ "systemPrompt": { "append": append } }),
+                        );
+                        caps = caps.meta(caps_meta);
+                    }
+                    responder.respond(
+                        InitializeResponse::new(ProtocolVersion::V1).agent_capabilities(caps),
+                    )
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                {
+                    let observed = std::sync::Arc::clone(&observed);
+                    async move |req: NewSessionRequest, responder, _cx| {
+                        *observed.new_meta.lock().expect("lock") = req.meta;
+                        responder.respond(NewSessionResponse::new("agy-sess-1"))
+                    }
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                {
+                    let observed = std::sync::Arc::clone(&observed);
+                    async move |req: LoadSessionRequest, responder, _cx| {
+                        *observed.load_meta.lock().expect("lock") = req.meta;
+                        responder.respond(LoadSessionResponse::new())
+                    }
+                },
+                on_receive_request!(),
+            )
+            .connect_to(agent_end)
+    });
+    (client_end, observed, task)
+}
+
+#[tokio::test]
+async fn antigravity_system_prompt_append_rides_on_session_new_and_session_load() {
+    let (client, observed, _agent) = spawn_system_prompt_agent(Some(true), true);
+    let mut transport = AcpTransport::new_with_args(PathBuf::from("fake"), vec![], None)
+        .expect("transport")
+        .session_system_prompt(Some("Follow repo instructions.".to_owned()));
+    transport.connect_over(client).await.expect("session/new");
+    let new_meta = observed
+        .new_meta
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("new meta");
+    assert_eq!(
+        new_meta["antigravity"]["systemPrompt"]["append"],
+        "Follow repo instructions."
+    );
+    assert_eq!(
+        new_meta["magistr"]["session"]["system_prompt"],
+        "Follow repo instructions."
+    );
+
+    let (client, observed, _agent) = spawn_system_prompt_agent(Some(true), true);
+    let mut transport = AcpTransport::new_with_args(PathBuf::from("fake"), vec![], None)
+        .expect("transport")
+        .session_mode(magistr_acp::AcpSessionMode::Load {
+            session_id: "agy-sess-1".to_owned(),
+        })
+        .session_system_prompt(Some("Follow repo instructions.".to_owned()));
+    transport.connect_over(client).await.expect("session/load");
+    let load_meta = observed
+        .load_meta
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("load meta");
+    assert_eq!(
+        load_meta["antigravity"]["systemPrompt"]["append"],
+        "Follow repo instructions."
+    );
+}
+
+#[tokio::test]
+async fn antigravity_meta_is_not_invented_when_append_capability_is_absent_or_false() {
+    for append_cap in [None, Some(false)] {
+        let (client, observed, _agent) = spawn_system_prompt_agent(append_cap, false);
+        let mut transport = AcpTransport::new_with_args(PathBuf::from("fake"), vec![], None)
+            .expect("transport")
+            .session_system_prompt(Some("Follow repo instructions.".to_owned()));
+        transport.connect_over(client).await.expect("session/new");
+        let new_meta = observed
+            .new_meta
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("new meta");
+        assert!(
+            new_meta.get("antigravity").is_none(),
+            "unexpected antigravity meta for {append_cap:?}: {new_meta:?}"
+        );
+        assert_eq!(
+            new_meta["magistr"]["session"]["system_prompt"],
+            "Follow repo instructions."
+        );
+    }
+}

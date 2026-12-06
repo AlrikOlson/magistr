@@ -16,7 +16,7 @@ configuration and stored formats until the owner declares official public releas
 | CLI | `magistr init`, `detect`, `validate`, `start`, `next`, `next-loop`, configuration, sessions, presets, plugins, completions, man pages, and diagnostics |
 | MCP server | The built-in `magistr mcp` endpoint and the native workflow and workspace tool families |
 | Workspace tools | Native `search`, `map`, `read`, `edit`, `files`, `undo`, `script`, and declared-command `command` operations |
-| Agent integrations | Selected Claude Code, Codex, and portable MCP setup; Codex uses the managed `.codex/run` launcher |
+| Agent integrations | Claude Code, Codex, Antigravity (`agy acp`), Copilot, and portable MCP setup; Codex uses `.codex/run`, Antigravity is [live-verified on Windows 1.5.25](evidence/antigravity/2026-12-05-agy-session-provider.md) |
 | API providers | OpenAI, Gemini, and Ollama chat adapters; provider authentication and credentials remain the caller's responsibility |
 | Release packages | Dependency-ordered Cargo archives and a macOS arm64 npm package with the native `magistr` executable, inventories and dependency license notices |
 

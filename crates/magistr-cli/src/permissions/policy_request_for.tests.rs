@@ -35,3 +35,27 @@ fn the_model_is_carried_when_the_caller_knows_it() {
     assert_eq!(request.model.as_deref(), Some("claude-opus-5"));
     assert_eq!(request.risk, Some(RiskTier::Low));
 }
+
+#[test]
+fn an_antigravity_run_command_carries_its_command_line_and_risk() {
+    let request = policy_request_for(
+        "run_command",
+        &json!({"CommandLine": "rm -rf /tmp/x"}),
+        None,
+    );
+    assert_eq!(request.tool.as_deref(), Some("run_command"));
+    assert_eq!(request.command.as_deref(), Some("rm -rf /tmp/x"));
+    assert_eq!(request.risk, Some(RiskTier::High));
+}
+
+#[test]
+fn antigravity_path_fields_are_collected() {
+    let input = json!({
+        "file": "a.rs",
+        "Path": "b.rs",
+        "TargetFile": "c.rs",
+        "AbsolutePath": "d.rs",
+    });
+    let request = policy_request_for("edit_file", &input, None);
+    assert_eq!(request.paths, vec!["a.rs", "b.rs", "c.rs", "d.rs"]);
+}

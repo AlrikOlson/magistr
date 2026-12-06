@@ -1,7 +1,7 @@
 //! Evaluate whether a tool call should be allowed, denied, or prompted.
 
 use super::auto_allow_rule::AutoAllowRule;
-use super::classify_risk::classify_risk;
+use super::classify_risk::{classify_risk, normalized_mcp_tool_name};
 use super::decision_reason::DecisionReason;
 use super::permission_decision::PermissionDecision;
 use super::permission_profile::PermissionProfile;
@@ -34,9 +34,19 @@ pub fn evaluate(
         }
     }
 
-    // Check batch approval for check commands
-    if tool_name == "Bash"
-        && let Some(cmd) = tool_input.get("command").and_then(|v| v.as_str())
+    // Check batch approval for check commands (never applies to MCP tools,
+    // even if their payload happens to include a CommandLine field).
+    if normalized_mcp_tool_name(tool_name).is_none()
+        && (tool_name == "Bash"
+            || tool_name == "run_command"
+            || tool_input
+                .get("CommandLine")
+                .and_then(|v| v.as_str())
+                .is_some())
+        && let Some(cmd) = tool_input
+            .get("command")
+            .or_else(|| tool_input.get("CommandLine"))
+            .and_then(|v| v.as_str())
     {
         for check_cmd in check_commands {
             if cmd.trim() == check_cmd.trim() || cmd.contains(check_cmd.as_str()) {

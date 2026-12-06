@@ -148,11 +148,20 @@ impl MagistrError {
             Self::Parse { .. } => Some("Check the file for syntax errors."),
             Self::Acp(msg) => {
                 let lower = msg.to_lowercase();
+                let is_antigravity = lower.contains("antigravity") || contains_word(&lower, "agy");
+                let is_other_provider = lower.contains("copilot") || lower.contains("codex");
                 let is_auth = lower.contains("authentication required")
                     || lower.contains("no authentication configured")
                     || lower.contains("unauthorized")
                     || lower.contains("invalid api key")
-                    || lower.contains("invalid x-api-key");
+                    || lower.contains("invalid x-api-key")
+                    || (is_antigravity
+                        && (lower.contains("-32000")
+                            || lower.contains("not authenticated")
+                            || lower.contains("unauthenticated")
+                            || lower.contains("login required")
+                            || lower.contains("please log in")
+                            || lower.contains("not signed in")));
                 // The binary itself is missing: the only case an install hint fits.
                 let is_missing_binary = lower.contains("binary not found")
                     || lower.contains("no acp-compatible agent")
@@ -167,6 +176,12 @@ impl MagistrError {
                     || lower.contains("handshake")
                     || lower.contains("failed to spawn acp agent");
                 if is_auth {
+                    if is_antigravity && !lower.contains("agy acp --login") {
+                        Some("Sign in with `agy acp --login` in your terminal, then try again.")
+                    } else {
+                        None
+                    }
+                } else if is_antigravity || is_other_provider {
                     None
                 } else if is_missing_binary {
                     Some(
@@ -208,6 +223,21 @@ impl MagistrError {
             Self::Other(_) => None,
         }
     }
+}
+
+/// Match `word` in an already lowercased string only on ASCII word boundaries
+/// (neither the byte before nor the byte after is ASCII alphanumeric).
+fn contains_word(haystack_lower: &str, word: &str) -> bool {
+    if word.is_empty() {
+        return false;
+    }
+    let bytes = haystack_lower.as_bytes();
+    haystack_lower.match_indices(word).any(|(start, _)| {
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let end = start + word.len();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        before_ok && after_ok
+    })
 }
 
 pub type Result<T> = std::result::Result<T, MagistrError>;

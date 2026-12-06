@@ -12,12 +12,15 @@ entry paths, behavioral differences, and intended consolidation policies.
 | `claude` | Claude Code coding runtime |
 | `copilot` | Copilot coding runtime |
 | `codex` | Codex App Server coding runtime |
+| `antigravity` | Antigravity CLI coding runtime (`agy acp`) |
 | `openai`, `gemini`, `ollama` | Chat-only API adapters |
 
 Unknown provider names fail before authentication probing or child startup.
 Omitting the provider uses the user's default and automatic detection. Explicit
 `auto` requests detection even if the global default names an API provider.
-Automatic detection chooses Claude Code or Copilot.
+Automatic detection checks authenticated Claude Code, Codex, Copilot,
+Antigravity (`agy` on `PATH` or in per-user install paths such as
+`~/.gemini/bin`), and unauthenticated Claude Code in priority order.
 
 ## Configuration and defaults
 
@@ -81,9 +84,9 @@ contract:
 
 | AgentConfig option | Execution contract |
 | --- | --- |
-| `system_prompt` | Transported as `_meta.magistr.session.system_prompt`. Claude appends it with `--append-system-prompt`; Codex sends `developerInstructions`; OpenAI and Ollama send a system message; Gemini sends `systemInstruction`. |
+| `system_prompt` | Transported as `_meta.magistr.session.system_prompt` (and `_meta.antigravity.systemPrompt.append` when advertised in `initialize._meta.antigravity.systemPrompt.append`). Claude appends it with `--append-system-prompt`; Codex sends `developerInstructions`; OpenAI and Ollama send a system message; Gemini sends `systemInstruction`. |
 | `max_turns` | Enforced by the shared host supervisor across headless and cockpit sessions. Admission is refused before provider inference once the budget is scheduled; zero is rejected during resolution. |
-| `permission_mode` | Explicitly unsupported before provider startup. The shared permission profile and host policy remain authoritative; Claude and Codex keep their provider approval defaults behind that authority. |
+| `permission_mode` | Explicitly unsupported before provider startup. The shared permission profile and host policy remain authoritative; Claude, Codex, and Antigravity (`agy acp`, without `--dangerously-skip-permissions`) keep their provider ask/approval defaults behind that authority. |
 
 The ACP agent advertises the supported system prompt session option alongside
 model and effort.
@@ -126,6 +129,21 @@ this adapter, rather than every feature the vendor may offer.
 | Codex | Runtime thread restore and replay | Yes | Direct library API | Next turn | Waits for terminal runtime event |
 | OpenAI, Gemini, Ollama APIs | Unavailable | Process-local history | Unavailable | Next turn | HTTP stream dropped; no remote acknowledgment |
 | Copilot | Negotiated from external agent | Agent-owned | Agent-owned | Negotiated selectors | Agent-owned |
+| Antigravity | Persisted session restore and replay (`session/load`) | Yes | Agent-owned | Negotiated selectors (`model`, `thought_level`) | `session/cancel` (abandons pending permissions) |
+
+### Provider options
+
+Every provider follows the shared configuration contract so unsupported options
+fail explicitly rather than being silently ignored or downgraded:
+
+| Option | Antigravity (`agy acp`) | Claude Code | Codex | Copilot | OpenAI, Gemini, Ollama APIs |
+| --- | --- | --- | --- | --- | --- |
+| **Model** | ACP `configOptions` `model` selector via `session/set_config_option` | `_meta.magistr.session.model` / `--model`, and `session/set_config_option` `model` | `_meta.magistr.session.model` (`thread/start` / `thread/resume`), and `session/set_config_option` `model` | ACP `configOptions` `model` selector via `session/set_config_option` | `_meta.magistr.session.model` and `session/set_config_option` `model` |
+| **Effort** | ACP `configOptions` `thought_level` selector via `session/set_config_option` | Unavailable (`effort_selection: false`; rejected before startup) | `_meta.magistr.session.effort` validated for the model (`model_reasoning_effort`) | ACP `configOptions` `thought_level` selector via `session/set_config_option` | Unavailable (`effort_selection: false`; rejected before startup) |
+| **Permission mode** | Unavailable via `AgentConfig::permission_mode` (rejected before startup); `SessionPermissionPolicy` enforces ACP `session/request_permission`, while `agy acp` runs without `--dangerously-skip-permissions` in its default ask mode | Unavailable via `AgentConfig::permission_mode` (rejected before startup); `SessionPermissionPolicy` enforces ACP `session/request_permission` (`--permission-mode default --permission-prompt-tool stdio`) | Unavailable via `AgentConfig::permission_mode` (rejected before startup); `SessionPermissionPolicy` enforces ACP `session/request_permission` (`approvalPolicy: "untrusted"`, `sandbox: "workspace-write"`) | Unavailable via `AgentConfig::permission_mode` (rejected before startup); `SessionPermissionPolicy` enforces ACP `session/request_permission` | Unavailable via `AgentConfig::permission_mode` (rejected before startup); no tool harness |
+| **System prompt** | Carried via `session/new`/`session/load` `_meta.antigravity.systemPrompt.append` when advertised in `initialize._meta.antigravity.systemPrompt.append` | `_meta.magistr.session.system_prompt` (`--append-system-prompt`) | `_meta.magistr.session.system_prompt` (`developerInstructions`) | Transported in `_meta.magistr.session.system_prompt` | `_meta.magistr.session.system_prompt` (OpenAI/Ollama system message; Gemini `systemInstruction`) |
+| **Resume** | Carried via ACP `session/load` when `loadSession: true` (refused if unsupported) | ACP `session/load` (`loadSession: true`; `--resume` + transcript replay) | ACP `session/load` (`loadSession: true`; `thread/resume` + turn replay) | ACP `session/load` when `loadSession: true` (refused if unsupported) | Unavailable (`loadSession: false`; rejected on load) |
+| **Fork** | Advertised by `agy acp` in `sessionCapabilities.fork`, **unavailable** in Magistr's current host interface (never silently downgraded to a new session) | Unavailable in Magistr's host interface | Unavailable in Magistr's host interface | Unavailable in Magistr's host interface | Unavailable in Magistr's host interface |
 
 All built-in adapters currently consume text prompt blocks. Unsupported images,
 audio, and embedded resources are refused before a turn is enqueued. Coding

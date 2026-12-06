@@ -3,10 +3,19 @@ use crate::in_env as env_test;
 
 use super::*;
 
+fn in_empty_runtime_env() -> bool {
+    let path = tempfile::tempdir().expect("empty PATH directory");
+    env_test::in_env(&[
+        ("PATH", Some(path.path().as_os_str())),
+        ("HOME", None),
+        ("USERPROFILE", None),
+        ("LOCALAPPDATA", None),
+    ])
+}
+
 #[test]
 fn explicit_auto_bypasses_a_global_api_provider() {
-    let path = tempfile::tempdir().expect("empty PATH directory");
-    if !env_test::in_env(&[("PATH", Some(path.path().as_os_str()))]) {
+    if !in_empty_runtime_env() {
         return;
     }
     let mut defaults = provider_defaults();
@@ -272,8 +281,7 @@ fn backend_capabilities_acp_has_cancel_and_state() {
 
 #[test]
 fn backend_detect_returns_none_without_an_agent_binary() {
-    let path = tempfile::tempdir().expect("empty PATH directory");
-    if !env_test::in_env(&[("PATH", Some(path.path().as_os_str()))]) {
+    if !in_empty_runtime_env() {
         return;
     }
     assert_eq!(detect_backend(), None);
@@ -281,8 +289,7 @@ fn backend_detect_returns_none_without_an_agent_binary() {
 
 #[test]
 fn backend_is_available_delegates_to_runtime() {
-    let path = tempfile::tempdir().expect("empty PATH directory");
-    if !env_test::in_env(&[("PATH", Some(path.path().as_os_str()))]) {
+    if !in_empty_runtime_env() {
         return;
     }
     assert_eq!(

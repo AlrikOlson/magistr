@@ -307,6 +307,96 @@ fn acp_no_auth_configured_has_no_redundant_suggestion() {
     assert!(err.suggestion().is_none());
 }
 
+#[test]
+fn acp_antigravity_auth_error_suggests_login_when_missing() {
+    for msg in [
+        "Antigravity ACP error (-32000): Authentication required",
+        "agy session/new failed: not authenticated",
+        "Antigravity: login required",
+        "agy returned -32000",
+    ] {
+        let err = MagistrError::Acp(msg.into());
+        let suggestion = err
+            .suggestion()
+            .unwrap_or_else(|| panic!("expected login suggestion for {msg:?}"));
+        assert!(suggestion.contains("agy acp --login"), "{suggestion}");
+    }
+}
+
+#[test]
+fn acp_antigravity_error_already_naming_login_command_has_no_suggestion() {
+    let err = MagistrError::Acp(
+        "Antigravity needs sign-in before Magistr can run a session. Run `agy acp --login` in your terminal, then try again. (-32000 Authentication required)"
+            .into(),
+    );
+    assert!(err.suggestion().is_none());
+}
+
+#[test]
+fn acp_antigravity_missing_binary_and_handshake_errors_do_not_suggest_claude_hints() {
+    for msg in [
+        "Antigravity was selected, but the agy command was not found on PATH or in ~/.gemini/bin. Install Antigravity, then reopen Magistr.",
+        "Could not connect to Antigravity: Connection error: Failed to spawn ACP agent `agy`: No such file or directory (os error 2)",
+        "Could not connect to Antigravity: Connection error: ACP initialize failed: unsupported protocol",
+        "Could not connect to Antigravity: Connection error: ACP session/new failed: bad flag",
+        "Could not connect to Antigravity: Connection error: ACP agent exited during initialize (exit code: 1)",
+        "Could not connect to Antigravity: Connection error: ACP agent exited during session/new (exit code: 2)\n  agent stderr:\n    bad flag",
+    ] {
+        let err = MagistrError::Acp(msg.into());
+        assert!(
+            err.suggestion().is_none(),
+            "unexpected suggestion for Antigravity error {msg:?}: {:?}",
+            err.suggestion()
+        );
+    }
+}
+
+#[test]
+fn acp_other_providers_do_not_suggest_claude_hints() {
+    for msg in [
+        "GitHub Copilot was selected, but the copilot command was not found on PATH. Install GitHub Copilot, then reopen Magistr.",
+        "Could not connect to GitHub Copilot: Connection error: ACP session/new failed: bad flag",
+        "Could not connect to Codex: Connection error: ACP initialize failed: bad flag",
+        "Could not connect to Codex: Connection error: ACP session/new failed: unknown model",
+    ] {
+        let err = MagistrError::Acp(msg.into());
+        assert!(
+            err.suggestion().is_none(),
+            "unexpected suggestion for non-Claude provider error {msg:?}: {:?}",
+            err.suggestion()
+        );
+    }
+}
+
+#[test]
+fn acp_substring_legacy_in_stderr_does_not_trigger_antigravity_heuristics() {
+    let claude_handshake = MagistrError::Acp(
+        "Could not connect to the agent: Connection error: ACP initialize failed (exit code: 1)\n  agent stderr:\n    legacy config returned -32000"
+            .into(),
+    );
+    let suggestion = claude_handshake
+        .suggestion()
+        .expect("Claude handshake error with 'legacy' in stderr should keep Claude suggestion");
+    assert!(suggestion.contains("settings.json"), "{suggestion}");
+    assert!(!suggestion.contains("agy acp --login"), "{suggestion}");
+
+    let runtime_err = MagistrError::Acp(
+        "Transport error: ACP prompt failed: legacy -32000 from shaggy plugin".into(),
+    );
+    assert!(
+        runtime_err.suggestion().is_none(),
+        "substrings 'legacy' and 'shaggy' must not match 'agy'"
+    );
+
+    assert!(contains_word("agy", "agy"));
+    assert!(contains_word("`agy`", "agy"));
+    assert!(contains_word("agy.exe", "agy"));
+    assert!(contains_word("agy acp", "agy"));
+    assert!(contains_word("legacy tool: agy failed", "agy"));
+    assert!(!contains_word("legacy", "agy"));
+    assert!(!contains_word("shaggy", "agy"));
+}
+
 // ── From impls ────────────────────────────────────────────────────
 
 #[test]

@@ -686,3 +686,181 @@ fn native_hosts_supply_the_connection_for_codex_only_setup() {
     assert_eq!(server.name, "magistr");
     assert_eq!(&server.args[..2], &["mcp", "--dir"]);
 }
+
+#[tokio::test]
+async fn antigravity_keeps_acp_args_without_allow_tool_flags_and_carries_magistr_mcp_server() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(project.join(".magistr")).unwrap();
+    std::fs::write(project.join(".magistr/project.json"), "{}").unwrap();
+    std::fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{"extra":{"command":"extra-server"}}}"#,
+    )
+    .unwrap();
+    let data = temp.path().join("data");
+    let inputs = crate::config::inputs::ProjectInputs::from_lookup(&project, |key| match key {
+        "XDG_DATA_HOME" | "LOCALAPPDATA" => Some(data.display().to_string()),
+        _ => None,
+    });
+
+    let bin = temp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let args_file = bin.join("args.txt");
+    #[cfg(windows)]
+    let script = {
+        let path = bin.join("agy.cmd");
+        std::fs::write(
+            &path,
+            "@echo off\r\n>\"%~dp0args.txt\" echo.%*\r\necho -32000 Authentication required 1>&2\r\nexit /b 1\r\n",
+        )
+        .unwrap();
+        path
+    };
+    #[cfg(not(windows))]
+    let script = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = bin.join("agy");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.txt\"\necho '-32000 Authentication required' >&2\nexit 1\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    };
+
+    let agy_runtime = AgentRuntime {
+        path: script,
+        args: vec!["acp".into()],
+        auth: AuthMethod::Antigravity,
+        provider: "antigravity".into(),
+    };
+    let config = AgentConfig::new("hello", &project)
+        .with_inputs(&inputs)
+        .allowed_tools(["Bash", "Read", "Edit"]);
+    let spec =
+        ResolvedSessionSpec::resolve_with_runtime(config, &UserConfig::default(), agy_runtime)
+            .expect("resolve antigravity spec");
+
+    assert_eq!(spec.runtime().args, vec!["acp"]);
+    assert!(
+        spec.mcp_servers()
+            .iter()
+            .any(|server| matches!(server, McpServer::Stdio(s) if s.name == "extra"))
+    );
+    let magistr = spec
+        .mcp_servers()
+        .iter()
+        .find_map(|server| match server {
+            McpServer::Stdio(s) if s.name == "magistr" => Some(s),
+            _ => None,
+        })
+        .expect("project Magistr MCP server");
+    assert_eq!(&magistr.args[..2], &["mcp", "--dir"]);
+
+    let err = match spec.connect_transport().await {
+        Ok(_) => panic!("stub agy exits with auth error"),
+        Err(err) => err.to_string(),
+    };
+    let recorded = std::fs::read_to_string(&args_file).expect("stub recorded argv");
+    assert_eq!(recorded.trim(), "acp");
+    assert!(
+        !recorded.contains("--allow-tool"),
+        "Antigravity must never receive --allow-tool flags: {recorded}"
+    );
+    assert!(
+        err.contains("agy acp --login"),
+        "auth failure should surface login guidance: {err}"
+    );
+}
+
+#[test]
+fn format_antigravity_auth_error_surfaces_login_command_without_credentials() {
+    for detail in [
+        "ACP initialize failed: -32000",
+        "Connection error: ACP session/new failed: Authentication required",
+        "not authenticated: sign in to continue",
+        "Login required for workspace",
+    ] {
+        let formatted = format_antigravity_auth_error(detail)
+            .unwrap_or_else(|| panic!("expected sign-in prompt for {detail:?}"));
+        assert!(formatted.contains("agy acp --login"), "{formatted}");
+        assert!(formatted.contains(detail), "{formatted}");
+        assert!(!formatted.contains("password"), "{formatted}");
+        assert!(!formatted.contains("token"), "{formatted}");
+        assert!(!formatted.contains("credential"), "{formatted}");
+    }
+
+    assert!(
+        format_antigravity_auth_error("Run `agy acp --login` first").is_none(),
+        "must not duplicate login guidance"
+    );
+    assert!(
+        format_antigravity_auth_error("ACP session/new failed: unknown model").is_none(),
+        "non-auth errors must pass through unchanged"
+    );
+}
+
+#[test]
+fn connect_error_for_provider_preserves_provider_context_and_suggestions() {
+    let antigravity_handshake = connect_error_for_provider(
+        "antigravity",
+        "Antigravity",
+        "Connection error: ACP session/new failed: bad flag",
+    );
+    assert!(
+        antigravity_handshake.to_string().contains(
+            "Could not connect to Antigravity: Connection error: ACP session/new failed: bad flag"
+        ),
+        "{antigravity_handshake}"
+    );
+    assert!(
+        antigravity_handshake.suggestion().is_none(),
+        "Antigravity handshake errors must not receive Claude hints: {:?}",
+        antigravity_handshake.suggestion()
+    );
+
+    let antigravity_auth = connect_error_for_provider(
+        "antigravity",
+        "Antigravity",
+        "Connection error: ACP session/new failed: -32000 Authentication required",
+    );
+    assert!(
+        antigravity_auth.to_string().contains("agy acp --login"),
+        "{antigravity_auth}"
+    );
+
+    let claude_handshake = connect_error_for_provider(
+        "claude",
+        "Claude Code",
+        "Connection error: ACP session/new failed: invalid setting",
+    );
+    assert!(
+        claude_handshake
+            .to_string()
+            .contains("Could not connect to the agent: Connection error: ACP session/new failed: invalid setting"),
+        "{claude_handshake}"
+    );
+    assert!(
+        claude_handshake
+            .suggestion()
+            .is_some_and(|hint| hint.contains("settings.json")),
+        "Claude handshake errors preserve diagnostic hints"
+    );
+
+    let copilot_handshake = connect_error_for_provider(
+        "copilot",
+        "GitHub Copilot",
+        "Connection error: ACP session/new failed: bad flag",
+    );
+    assert!(
+        copilot_handshake
+            .to_string()
+            .contains("Could not connect to GitHub Copilot: Connection error: ACP session/new failed: bad flag"),
+        "{copilot_handshake}"
+    );
+    assert!(copilot_handshake.suggestion().is_none());
+}

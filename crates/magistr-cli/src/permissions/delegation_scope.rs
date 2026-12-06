@@ -32,7 +32,16 @@ pub struct DelegationScope {
 
 impl DelegationScope {
     /// The fields a call names its path in, in the order they are read.
-    const PATH_FIELDS: [&'static str; 4] = ["file_path", "path", "notebook_path", "target_file"];
+    const PATH_FIELDS: [&'static str; 8] = [
+        "file_path",
+        "path",
+        "file",
+        "Path",
+        "TargetFile",
+        "AbsolutePath",
+        "notebook_path",
+        "target_file",
+    ];
 
     /// The scope of `tool` called with `input` in a session rooted at
     /// `root`. `None` for a call with no tool name; an absolute path
@@ -46,6 +55,7 @@ impl DelegationScope {
         }
         if let Some(program) = input
             .get("command")
+            .or_else(|| input.get("CommandLine"))
             .and_then(|v| v.as_str())
             .and_then(program_of)
         {

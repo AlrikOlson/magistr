@@ -47,6 +47,47 @@ fn plan_purpose_is_a_ceiling_even_under_yolo() {
     }
     // Each composed effect is checked by the purpose-bound MCP connection.
 }
+
+#[test]
+fn plan_purpose_permits_antigravity_read_and_magistr_plan_tools_only() {
+    let mut policy = PlanPolicy::new(
+        SessionPermissionPolicy::new(PermissionProfile::Yolo, vec![], vec![], vec![], true)
+            .audit_to(None),
+    );
+    for name in [
+        "Run mcp_magistr_read",
+        "Run mcp_magistr_read: Cargo.toml",
+        "Run mcp_magistr_context",
+        "Run mcp_magistr_execute",
+        "Run mcp_magistr_discover",
+        "Run mcp_magistr_search",
+        "mcp_magistr_read",
+        "read_file",
+        "read_file: Cargo.toml",
+        "search_web",
+        "list_resources",
+        "read_resource",
+    ] {
+        let req = policy_request(&request(name, serde_json::json!({})));
+        assert!(PlanPolicy::permitted(&req), "expected permitted for {name}");
+        assert_eq!(policy.decide(&req), PolicyDecision::Allow, "{name}");
+    }
+
+    for name in [
+        "Run mcp_magistr_edit",
+        "Run mcp_magistr_write",
+        "edit_file",
+        "write_file",
+        "run_command",
+        "Run mcp_other_read",
+        "mcp__other__read",
+    ] {
+        let req = policy_request(&request(name, serde_json::json!({})));
+        assert!(!PlanPolicy::permitted(&req), "expected denied for {name}");
+        assert_eq!(policy.decide(&req), PolicyDecision::Deny, "{name}");
+    }
+}
+
 #[test]
 fn planning_keeps_the_project_model_policy() {
     let governance = magistr_engine::policy::GovernancePolicy {

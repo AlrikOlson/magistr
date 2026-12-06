@@ -40,16 +40,25 @@ pub(crate) struct ClaudeCli {
     counter: AtomicU64,
 }
 
+/// Build the `claude` command: piped stdio, killed on drop, with Claude's
+/// nested-session guard cleared and entrypoint set.
+pub(crate) fn build_claude_command(program: &Path, args: &[String], cwd: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(cwd)
+        .env_remove("CLAUDECODE")
+        .env("CLAUDE_CODE_ENTRYPOINT", "sdk-rust-acp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    cmd
+}
+
 impl ClaudeCli {
     /// Spawn `program` with `args` in `cwd`.
     pub fn spawn(program: &Path, args: &[String], cwd: &Path) -> Result<Self, AgentError> {
-        let mut child = Command::new(program)
-            .args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
+        let mut child = build_claude_command(program, args, cwd)
             .spawn()
             .map_err(|e| {
                 AgentError::provider(format!("failed to spawn {}: {e}", program.display()))
@@ -218,3 +227,7 @@ impl ClaudeCli {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "process.tests.rs"]
+mod tests;

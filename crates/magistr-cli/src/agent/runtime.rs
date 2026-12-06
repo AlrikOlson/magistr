@@ -16,10 +16,11 @@
 //!    `crates/magistr-acp-agent`), which drives that `claude` — preferred
 //! 2. `codex` on PATH — authentication is checked by Codex during startup
 //! 3. `copilot --acp` — authenticated via GitHub session
-//! 4. `claude` on PATH without explicit auth — the CLI may hold its own credentials
-//! 5. Error naming the missing agent commands
+//! 4. `agy acp` — Antigravity CLI, authenticated via `agy acp --login`
+//! 5. `claude` on PATH without explicit auth — the CLI may hold its own credentials
+//! 6. Error naming the missing agent commands
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::auth_method::AuthMethod;
 use crate::config::inputs::ProjectInputs;
@@ -39,15 +40,15 @@ pub struct AgentRuntime {
     pub args: Vec<String>,
     /// How this runtime authenticates.
     pub auth: AuthMethod,
-    /// The provider this runtime stands for: `claude`, `copilot`, or the
-    /// name an in-binary provider was started with.
+    /// The provider this runtime stands for: `claude`, `copilot`, `antigravity`,
+    /// or the name an in-binary provider was started with.
     pub provider: String,
 }
 
 impl AgentRuntime {
     /// Stable provider identifier for config keys and display grouping —
-    /// `"claude"` for Claude Code, `"copilot"` for GitHub Copilot, or the
-    /// in-binary provider's own name.
+    /// `"claude"` for Claude Code, `"copilot"` for GitHub Copilot,
+    /// `"antigravity"` for Antigravity, or the in-binary provider's own name.
     #[must_use]
     pub fn provider_id(&self) -> &str {
         &self.provider
@@ -65,6 +66,7 @@ impl AgentRuntime {
             CLAUDE_PROVIDER => "Claude Code",
             CODEX_PROVIDER => "Codex",
             COPILOT_PROVIDER => "GitHub Copilot",
+            ANTIGRAVITY_PROVIDER => "Antigravity",
             OPENAI_PROVIDER => "OpenAI",
             GEMINI_PROVIDER => "Gemini",
             OLLAMA_PROVIDER => "Ollama",
@@ -78,9 +80,11 @@ impl AgentRuntime {
 /// The Claude Code CLI — the one Claude dependency, kept current by the user.
 const CLAUDE_CLI: &str = "claude";
 const COPILOT_BINARY: &str = "copilot";
+const ANTIGRAVITY_BINARY: &str = "agy";
 const CLAUDE_PROVIDER: &str = "claude";
 const CODEX_PROVIDER: &str = magistr_acp_agent::CodexProvider::NAME;
 const COPILOT_PROVIDER: &str = "copilot";
+const ANTIGRAVITY_PROVIDER: &str = "antigravity";
 /// The API providers the in-binary agent serves directly (chat only): a
 /// `[session] default_provider` naming one is honoured as-is, since their
 /// credentials are the agent's own affair and checked when it starts.
@@ -148,6 +152,60 @@ fn claude_auth(has_api_key: bool) -> impl Fn(&std::path::Path) -> AuthMethod {
     }
 }
 
+fn non_empty_env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|value| !value.to_string_lossy().trim().is_empty())
+        .map(PathBuf::from)
+}
+
+/// Locate an agent runtime binary on `PATH`, falling back to Antigravity's
+/// per-user install locations when resolving `agy`.
+fn find_runtime_binary(name: &str) -> Option<PathBuf> {
+    if name == ANTIGRAVITY_BINARY {
+        let home_dir = non_empty_env_path("HOME").or_else(|| non_empty_env_path("USERPROFILE"));
+        let local_data_dir = non_empty_env_path("LOCALAPPDATA");
+        return find_antigravity_in(
+            &|bin| which::which(bin).ok(),
+            home_dir.as_deref(),
+            local_data_dir.as_deref(),
+            cfg!(windows),
+        );
+    }
+    which::which(name).ok()
+}
+
+fn find_antigravity_in(
+    find_on_path: &dyn Fn(&str) -> Option<PathBuf>,
+    home_dir: Option<&Path>,
+    local_data_dir: Option<&Path>,
+    windows: bool,
+) -> Option<PathBuf> {
+    if let Some(path) = find_on_path(ANTIGRAVITY_BINARY) {
+        return Some(path);
+    }
+    let home_dir = home_dir.filter(|path| !path.as_os_str().is_empty());
+    let local_data_dir = local_data_dir.filter(|path| !path.as_os_str().is_empty());
+    let mut candidates = Vec::new();
+    if windows {
+        if let Some(home) = home_dir {
+            candidates.push(home.join(".gemini").join("bin").join("agy.exe"));
+        }
+        if let Some(local_data) = local_data_dir {
+            candidates.push(
+                local_data
+                    .join("Programs")
+                    .join("antigravity")
+                    .join("bin")
+                    .join("agy.exe"),
+            );
+        }
+    } else if let Some(home) = home_dir {
+        candidates.push(home.join(".gemini").join("bin").join(ANTIGRAVITY_BINARY));
+        candidates.push(home.join(".local").join("bin").join(ANTIGRAVITY_BINARY));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
 // ── Core detection ───────────────────────────────────────────────────────
 
 impl AgentRuntime {
@@ -161,6 +219,7 @@ impl AgentRuntime {
     ///
     /// When `preferred` is `Some("copilot")`, Copilot is used exclusively.
     /// When `Some("claude")`, Claude Code is used exclusively (any auth method).
+    /// When `Some("antigravity")`, Antigravity (`agy acp`) is used exclusively.
     /// When `Some("codex")`, the in-binary agent drives Codex App Server;
     /// runtime discovery checks its installed CLI and ChatGPT login on startup.
     /// When it names an API provider (`openai`, `gemini`, `ollama`), the
@@ -177,7 +236,7 @@ impl AgentRuntime {
     ) -> crate::error::Result<Self> {
         Self::detect_with(
             preferred,
-            |name| which::which(name).ok(),
+            find_runtime_binary,
             claude_auth(inputs.has_claude_api_key()),
         )
     }
@@ -193,11 +252,17 @@ impl AgentRuntime {
         // identifier must be supported before probing any runtime or auth.
         let preferred = preferred.filter(|provider| *provider != "auto");
         if let Some(provider) = preferred
-            && ![CLAUDE_PROVIDER, COPILOT_PROVIDER, CODEX_PROVIDER].contains(&provider)
+            && ![
+                CLAUDE_PROVIDER,
+                COPILOT_PROVIDER,
+                CODEX_PROVIDER,
+                ANTIGRAVITY_PROVIDER,
+            ]
+            .contains(&provider)
             && !API_PROVIDERS.contains(&provider)
         {
             return Err(crate::error::MagistrError::Acp(format!(
-                "Unsupported agent provider {provider:?}. Select claude, copilot, codex, openai, gemini, ollama, or auto. openai is a chat-only API provider."
+                "Unsupported agent provider {provider:?}. Select claude, copilot, codex, antigravity, openai, gemini, ollama, or auto. openai is a chat-only API provider."
             )));
         }
         if let Some(provider) =
@@ -210,6 +275,7 @@ impl AgentRuntime {
 
         let claude_path = find(CLAUDE_CLI);
         let copilot_path = find(COPILOT_BINARY);
+        let antigravity_path = find(ANTIGRAVITY_BINARY);
 
         // Explicit provider preference — use ONLY that provider
         match preferred {
@@ -217,6 +283,13 @@ impl AgentRuntime {
                 return copilot_path.map(Self::copilot).ok_or_else(|| {
                     crate::error::MagistrError::Acp(format!(
                         "GitHub Copilot was selected, but the {COPILOT_BINARY} command was not found on PATH. Install GitHub Copilot, then reopen Magistr."
+                    ))
+                });
+            }
+            Some(ANTIGRAVITY_PROVIDER) => {
+                return antigravity_path.map(Self::antigravity).ok_or_else(|| {
+                    crate::error::MagistrError::Acp(format!(
+                        "Antigravity was selected, but the {ANTIGRAVITY_BINARY} command was not found on PATH or in ~/.gemini/bin. Install Antigravity, then reopen Magistr."
                     ))
                 });
             }
@@ -252,14 +325,19 @@ impl AgentRuntime {
             return Ok(Self::copilot(path));
         }
 
-        // 4. claude without explicit auth — the CLI may hold its own credentials
+        // 4. agy acp — Antigravity CLI, authenticated via `agy acp --login`
+        if let Some(path) = antigravity_path {
+            return Ok(Self::antigravity(path));
+        }
+
+        // 5. claude without explicit auth — the CLI may hold its own credentials
         if let Some(auth) = claude_auth {
             return Self::claude(auth);
         }
 
-        // 5. No command found. This is not an authentication diagnosis.
+        // 6. No command found. This is not an authentication diagnosis.
         Err(crate::error::MagistrError::Acp(
-            "No agents were found. Install Claude Code, Codex or GitHub Copilot, then reopen Magistr. If one is already installed, check that its command is available in your terminal.".into(),
+            "No agents were found. Install Claude Code, Codex, GitHub Copilot, or Antigravity, then reopen Magistr. If one is already installed, check that its command is available in your terminal.".into(),
         ))
     }
 
@@ -268,11 +346,14 @@ impl AgentRuntime {
     /// Cheaper than [`detect`](Self::detect) — only checks binary presence, not auth.
     #[must_use]
     pub fn is_any_binary_available() -> bool {
-        Self::is_any_binary_available_with(|name| which::which(name).is_ok())
+        Self::is_any_binary_available_with(|name| find_runtime_binary(name).is_some())
     }
 
     fn is_any_binary_available_with(exists: impl Fn(&str) -> bool) -> bool {
-        exists(CLAUDE_CLI) || exists(CODEX_PROVIDER) || exists(COPILOT_BINARY)
+        exists(CLAUDE_CLI)
+            || exists(CODEX_PROVIDER)
+            || exists(COPILOT_BINARY)
+            || exists(ANTIGRAVITY_BINARY)
     }
 
     /// The agent this binary serves itself: `magistr acp-agent --provider
@@ -312,6 +393,16 @@ impl AgentRuntime {
         }
     }
 
+    /// The Antigravity runtime: `agy acp`.
+    fn antigravity(path: PathBuf) -> Self {
+        Self {
+            path,
+            args: vec!["acp".to_string()],
+            auth: AuthMethod::Antigravity,
+            provider: ANTIGRAVITY_PROVIDER.to_string(),
+        }
+    }
+
     /// Detect all available agent runtimes (not just the best one).
     ///
     /// Returns one runtime per distinct provider. Used by the provider settings
@@ -319,7 +410,7 @@ impl AgentRuntime {
     #[must_use]
     pub fn detect_all_for(inputs: &ProjectInputs) -> Vec<Self> {
         let mut runtimes = Self::detect_all_with(
-            |name| which::which(name).ok(),
+            find_runtime_binary,
             claude_auth(inputs.has_claude_api_key()),
         );
         for provider in inputs.configured_api_providers() {
@@ -362,6 +453,11 @@ impl AgentRuntime {
         // GitHub Copilot
         if let Some(path) = find(COPILOT_BINARY) {
             runtimes.push(Self::copilot(path));
+        }
+
+        // Antigravity
+        if let Some(path) = find(ANTIGRAVITY_BINARY) {
+            runtimes.push(Self::antigravity(path));
         }
 
         runtimes

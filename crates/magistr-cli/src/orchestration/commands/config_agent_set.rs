@@ -94,13 +94,22 @@ fn setting_target(
 }
 
 fn validate_agent(agent: &str, auto: bool) -> eyre::Result<()> {
-    if ["claude", "copilot", "codex", "openai", "gemini", "ollama"].contains(&agent)
+    if [
+        "claude",
+        "copilot",
+        "codex",
+        "antigravity",
+        "openai",
+        "gemini",
+        "ollama",
+    ]
+    .contains(&agent)
         || (auto && agent == "auto")
     {
         return Ok(());
     }
     eyre::bail!(
-        "Choose a named agent: claude, copilot, codex, openai, gemini, or ollama{}",
+        "Choose a named agent: claude, copilot, codex, antigravity, openai, gemini, or ollama{}",
         if auto { ", or auto" } else { "" }
     );
 }

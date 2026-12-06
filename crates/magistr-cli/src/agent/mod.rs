@@ -97,8 +97,8 @@ pub use magistr_core::{Backend, BackendCapabilities};
 
 /// Detect the best available backend.
 ///
-/// Checks for the agent binaries (`claude` or `copilot`)
-/// on PATH. Returns `None` if no backend is available.
+/// Checks for an available agent binary (`claude`, `codex`, `copilot`, or `agy`).
+/// Returns `None` if no backend is available.
 #[must_use]
 pub fn detect_backend() -> Option<Backend> {
     if is_backend_available(Backend::Acp) {

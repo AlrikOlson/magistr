@@ -6,7 +6,7 @@ use agent_client_protocol::schema::v1::{SessionConfigOptionCategory, SessionConf
 use magistr_acp::{AcpEvent, AcpTransport};
 use magistr_application::sessions::{AgentEvent, SessionOptions};
 
-use super::{Inner, SessionResidency, acp_error};
+use super::Inner;
 
 pub(super) async fn initialize(
     transport: &AcpTransport,
@@ -55,9 +55,10 @@ pub(super) async fn initialize(
             Ok(model) => model,
             Err(error) => {
                 let mut inner = state.lock().expect("supervisor state lock poisoned");
-                let error = format!("Failed to select session model: {error}");
-                inner.finish(SessionResidency::Failed, &error);
-                inner.emit(Err(acp_error(error)));
+                super::owner::fail(
+                    &mut inner,
+                    format!("Failed to select session model: {error}"),
+                );
                 return;
             }
         }

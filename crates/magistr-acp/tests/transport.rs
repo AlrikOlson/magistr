@@ -1210,3 +1210,172 @@ async fn a_denied_direct_terminal_does_not_start_a_child() {
         -32003
     );
 }
+
+#[tokio::test]
+async fn cancel_while_permission_is_pending_abandons_request_and_keeps_session_usable() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use agent_client_protocol::schema::ProtocolVersion;
+    use agent_client_protocol::schema::v1::{
+        AgentCapabilities, CancelNotification, ContentBlock, ContentChunk, InitializeRequest,
+        InitializeResponse, NewSessionRequest, NewSessionResponse, PermissionOption,
+        PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionRequest,
+        SessionNotification, TextContent, ToolCallUpdate, ToolCallUpdateFields,
+    };
+    use agent_client_protocol::{
+        Agent, Channel, Responder, on_receive_notification, on_receive_request,
+    };
+
+    let (client_end, agent_end) = Channel::duplex();
+    let turns = Arc::new(AtomicUsize::new(0));
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let pending_prompt: Arc<Mutex<Option<Responder<PromptResponse>>>> = Arc::new(Mutex::new(None));
+
+    let _agent = tokio::spawn({
+        let (turns, cancels, pending_prompt) = (
+            Arc::clone(&turns),
+            Arc::clone(&cancels),
+            Arc::clone(&pending_prompt),
+        );
+        Agent
+            .builder()
+            .name("antigravity-cancel-agent")
+            .on_receive_request(
+                async move |_req: InitializeRequest, responder, _cx| {
+                    responder.respond(
+                        InitializeResponse::new(ProtocolVersion::V1)
+                            .agent_capabilities(AgentCapabilities::new()),
+                    )
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |_req: NewSessionRequest, responder, _cx| {
+                    responder.respond(NewSessionResponse::new(SESSION_ID))
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                {
+                    let (turns, pending_prompt) = (Arc::clone(&turns), Arc::clone(&pending_prompt));
+                    async move |req: PromptRequest, responder, cx| {
+                        if turns.fetch_add(1, Ordering::SeqCst) == 0 {
+                            // Wait only for `session/cancel`; abandon the permission request
+                            // without awaiting its response or emitting `$/cancel_request`.
+                            *pending_prompt.lock().expect("lock") = Some(responder);
+                            cx.send_request(RequestPermissionRequest::new(
+                                req.session_id,
+                                ToolCallUpdate::new(
+                                    "tc-agy-1",
+                                    ToolCallUpdateFields::new().title("Run command".to_owned()),
+                                ),
+                                vec![
+                                    PermissionOption::new(
+                                        "allow",
+                                        "Allow",
+                                        PermissionOptionKind::AllowOnce,
+                                    ),
+                                    PermissionOption::new(
+                                        "reject",
+                                        "Reject",
+                                        PermissionOptionKind::RejectOnce,
+                                    ),
+                                ],
+                            ))
+                            .detach();
+                            Ok(())
+                        } else {
+                            cx.send_notification(SessionNotification::new(
+                                req.session_id,
+                                SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                    ContentBlock::Text(TextContent::new("second turn ok")),
+                                )),
+                            ))?;
+                            responder.respond(PromptResponse::new(StopReason::EndTurn))
+                        }
+                    }
+                },
+                on_receive_request!(),
+            )
+            .on_receive_notification(
+                {
+                    let (cancels, pending_prompt) =
+                        (Arc::clone(&cancels), Arc::clone(&pending_prompt));
+                    async move |_n: CancelNotification, _cx| {
+                        cancels.fetch_add(1, Ordering::SeqCst);
+                        if let Some(responder) = pending_prompt.lock().expect("lock").take() {
+                            responder.respond(PromptResponse::new(StopReason::Cancelled))?;
+                        }
+                        Ok(())
+                    }
+                },
+                on_receive_notification!(),
+            )
+            .connect_to(agent_end)
+    });
+
+    let mut transport =
+        AcpTransport::new_with_args(PathBuf::from("antigravity"), vec![], None).expect("construct");
+    transport.connect_over(client_end).await.expect("handshake");
+    let mut events = transport.read_events().expect("events");
+    let mut permissions = transport.take_permission_rx().expect("permissions");
+    let _ = next(&mut events).await;
+
+    transport.prompt(&"first turn".into()).expect("prompt 1");
+    let perm = tokio::time::timeout(WAIT, permissions.recv())
+        .await
+        .expect("permission request arrived")
+        .expect("channel open");
+    assert_eq!(perm.tool_title, "Run command");
+
+    transport.cancel().expect("cancel");
+
+    let stop_reason = loop {
+        match next(&mut events).await.expect("event before cancel done") {
+            AcpEvent::System { subtype, .. } => {
+                assert_ne!(
+                    subtype, "permission_lapsed",
+                    "cancelled permission must not lapse"
+                );
+            }
+            AcpEvent::PromptResponse { response, .. } => break response.stop_reason,
+            _ => {}
+        }
+    };
+    assert_eq!(stop_reason, StopReason::Cancelled);
+
+    let mut response_tx = perm.response_tx;
+    tokio::time::timeout(WAIT, response_tx.closed())
+        .await
+        .expect("pending permission settled on cancel");
+    assert!(
+        response_tx
+            .send(AcpPermissionResponse::Selected("allow".into()))
+            .is_err(),
+        "stale reply after cancel must fail"
+    );
+    assert_eq!(cancels.load(Ordering::SeqCst), 1);
+
+    transport.prompt(&"second turn".into()).expect("prompt 2");
+    let mut reply = String::new();
+    loop {
+        match next(&mut events).await.expect("second turn event") {
+            AcpEvent::SessionUpdate { update, .. } => {
+                if let SessionUpdate::AgentMessageChunk(chunk) = *update
+                    && let agent_client_protocol::schema::v1::ContentBlock::Text(text) =
+                        chunk.content
+                {
+                    reply.push_str(&text.text);
+                }
+            }
+            AcpEvent::PromptResponse { response, .. } => {
+                assert_eq!(response.stop_reason, StopReason::EndTurn);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(reply, "second turn ok");
+    transport.close().await.expect("close");
+}

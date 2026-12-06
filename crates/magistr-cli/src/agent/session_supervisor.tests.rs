@@ -1467,3 +1467,410 @@ async fn headless_and_cockpit_attachments_share_policy_decisions_and_terminal_ou
         "the policy sees identical requests on both attachments"
     );
 }
+
+async fn antigravity_auth_failure_transport(
+    directory: &tempfile::TempDir,
+) -> (
+    magistr_acp::AcpTransport,
+    tokio::task::JoinHandle<()>,
+    crate::agent::persistence::SessionHistory,
+) {
+    use agent_client_protocol::schema::ProtocolVersion;
+    use agent_client_protocol::schema::v1::{
+        AgentCapabilities, InitializeRequest, InitializeResponse, ListSessionsRequest,
+        ListSessionsResponse, NewSessionRequest, NewSessionResponse, SessionCapabilities,
+        SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
+        SessionListCapabilities, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
+    };
+    use agent_client_protocol::{Agent, on_receive_request};
+
+    let (client, agent) = agent_client_protocol::Channel::duplex();
+    let server = tokio::spawn(async move {
+        let _ = Agent
+            .builder()
+            .name("antigravity-auth-test")
+            .on_receive_request(
+                async move |_request: InitializeRequest, responder, _cx| {
+                    responder.respond(
+                        InitializeResponse::new(ProtocolVersion::V1).agent_capabilities(
+                            AgentCapabilities::new().session_capabilities(
+                                SessionCapabilities::new().list(SessionListCapabilities::new()),
+                            ),
+                        ),
+                    )
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |_request: NewSessionRequest, responder, _cx| {
+                    let picker = SessionConfigOption::select(
+                        "model",
+                        "Model",
+                        "default",
+                        vec![
+                            SessionConfigSelectOption::new("default", "Default"),
+                            SessionConfigSelectOption::new("fast", "Fast"),
+                        ],
+                    )
+                    .category(SessionConfigOptionCategory::Model);
+                    responder.respond(
+                        NewSessionResponse::new("agy-session").config_options(vec![picker]),
+                    )
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |_request: ListSessionsRequest, responder, _cx| {
+                    responder.respond_with_result(Err::<
+                        ListSessionsResponse,
+                        agent_client_protocol::Error,
+                    >(
+                        agent_client_protocol::Error::new(-32000, "Authentication required"),
+                    ))
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |_request: SetSessionConfigOptionRequest, responder, _cx| {
+                    responder.respond_with_result(Err::<
+                        SetSessionConfigOptionResponse,
+                        agent_client_protocol::Error,
+                    >(
+                        agent_client_protocol::Error::new(-32000, "Authentication required"),
+                    ))
+                },
+                on_receive_request!(),
+            )
+            .connect_to(agent)
+            .await;
+    });
+    let inputs =
+        crate::config::inputs::ProjectInputs::from_lookup(directory.path(), |key| match key {
+            "XDG_DATA_HOME" => Some(directory.path().join("data").display().to_string()),
+            _ => None,
+        });
+    let history = crate::agent::persistence::SessionHistory::new();
+    history
+        .begin(&inputs, directory.path(), "antigravity", None)
+        .await
+        .unwrap();
+    let mut transport = magistr_acp::AcpTransport::new_with_args(
+        std::path::PathBuf::from("unused-in-process-agent"),
+        Vec::new(),
+        Some(directory.path().to_path_buf()),
+    )
+    .unwrap();
+    transport.connect_over(client).await.unwrap();
+    (transport, server, history)
+}
+
+#[tokio::test]
+async fn antigravity_opening_model_auth_error_surfaces_login_command() {
+    let directory = tempfile::tempdir().unwrap();
+    let (transport, mut server, history) = antigravity_auth_failure_transport(&directory).await;
+    let (mut supervisor, mut events) = SessionSupervisor::start_interactive_bounded(
+        transport,
+        magistr_application::sessions::SessionOptions::new().model("fast"),
+        Box::new(CountingAllow(Arc::new(AtomicUsize::new(0)))),
+        crate::agent::observation::ObservationCapacity::DEFAULT,
+        Some(history),
+    )
+    .unwrap();
+    let message = tokio::time::timeout(DEADLINE, async {
+        while let Some(event) = events.recv().await {
+            if let magistr_application::sessions::AgentEvent::Error(message) = event {
+                return message;
+            }
+        }
+        panic!("expected AgentEvent::Error on opening auth failure");
+    })
+    .await
+    .unwrap();
+    assert!(message.contains("agy acp --login"), "{message}");
+    assert_eq!(supervisor.snapshot().residency, SessionResidency::Failed);
+    supervisor.terminate_session().await.unwrap();
+    tokio::time::timeout(DEADLINE, &mut server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn antigravity_control_commands_surface_login_command_on_auth_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let (transport, mut server, history) = antigravity_auth_failure_transport(&directory).await;
+    let (mut supervisor, mut events) = SessionSupervisor::start_interactive_bounded(
+        transport,
+        magistr_application::sessions::SessionOptions::new(),
+        Box::new(CountingAllow(Arc::new(AtomicUsize::new(0)))),
+        crate::agent::observation::ObservationCapacity::DEFAULT,
+        Some(history),
+    )
+    .unwrap();
+    tokio::time::timeout(DEADLINE, async {
+        let mut initialized = false;
+        while let Some(event) = events.recv().await {
+            match event {
+                magistr_application::sessions::AgentEvent::Initialized { .. } => {
+                    initialized = true;
+                }
+                magistr_application::sessions::AgentEvent::Activity(activity)
+                    if initialized && !activity.configuration_in_progress =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("expected Initialized and idle Activity");
+    })
+    .await
+    .unwrap();
+
+    let list_err = supervisor.list_sessions().await.unwrap_err().to_string();
+    assert!(list_err.contains("agy acp --login"), "{list_err}");
+
+    let config_err = supervisor
+        .set_config_option(
+            "model".into(),
+            SessionConfigOptionValue::ValueId {
+                value: "fast".into(),
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(config_err.contains("agy acp --login"), "{config_err}");
+
+    supervisor
+        .send_config_change("model".into(), "fast".into())
+        .unwrap();
+    let notice = tokio::time::timeout(DEADLINE, async {
+        while let Some(event) = events.recv().await {
+            if let magistr_application::sessions::AgentEvent::Notice(notice) = event {
+                return notice;
+            }
+        }
+        panic!("expected AgentEvent::Notice on config change failure");
+    })
+    .await
+    .unwrap();
+    assert!(notice.contains("agy acp --login"), "{notice}");
+
+    supervisor.terminate_session().await.unwrap();
+    tokio::time::timeout(DEADLINE, &mut server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn cancel_while_permission_pending_abandons_ask_settles_cancelled_and_allows_followup() {
+    use agent_client_protocol::schema::ProtocolVersion;
+    use agent_client_protocol::schema::v1::{
+        CancelNotification, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
+        NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind,
+        PromptRequest, PromptResponse, RequestPermissionRequest, SessionNotification,
+        SessionUpdate, TextContent, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    };
+    use agent_client_protocol::{Agent, on_receive_notification, on_receive_request};
+    use magistr_application::sessions::{AgentEvent, TurnEnd};
+
+    let (client, agent) = agent_client_protocol::Channel::duplex();
+    let cancellation = Arc::new(Notify::new());
+    let mut server = tokio::spawn(
+        Agent
+            .builder()
+            .name("antigravity-cancel-permission-test")
+            .on_receive_request(
+                async move |_request: InitializeRequest, responder, _cx| {
+                    responder.respond(InitializeResponse::new(ProtocolVersion::V1))
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |_request: NewSessionRequest, responder, _cx| {
+                    responder.respond(NewSessionResponse::new("agy-cancel-session"))
+                },
+                on_receive_request!(),
+            )
+            .on_receive_notification(
+                {
+                    let cancellation = Arc::clone(&cancellation);
+                    async move |_notification: CancelNotification, _cx| {
+                        cancellation.notify_one();
+                        Ok(())
+                    }
+                },
+                on_receive_notification!(),
+            )
+            .on_receive_request(
+                {
+                    let cancellation = Arc::clone(&cancellation);
+                    async move |request: PromptRequest, responder, cx| {
+                        let cancellation = Arc::clone(&cancellation);
+                        let is_first = request.prompt.iter().any(|block| {
+                            matches!(block, ContentBlock::Text(text) if text.text == "first")
+                        });
+                        let connection = cx.clone();
+                        cx.spawn(async move {
+                            if is_first {
+                                let permission = connection
+                                    .send_request(RequestPermissionRequest::new(
+                                        request.session_id.clone(),
+                                        ToolCallUpdate::new(
+                                            "edit-call-1",
+                                            ToolCallUpdateFields::new()
+                                                .title("edit_file")
+                                                .kind(ToolKind::Edit)
+                                                .raw_input(serde_json::json!({
+                                                    "TargetFile": "src/lib.rs"
+                                                })),
+                                        ),
+                                        vec![
+                                            PermissionOption::new(
+                                                "allow",
+                                                "Allow",
+                                                PermissionOptionKind::AllowOnce,
+                                            ),
+                                            PermissionOption::new(
+                                                "reject",
+                                                "Reject",
+                                                PermissionOptionKind::RejectOnce,
+                                            ),
+                                        ],
+                                    ))
+                                    .block_task();
+                                tokio::pin!(permission);
+                                // Agent abandons the pending permission ask as soon as cancel
+                                // arrives, never awaiting a reply, and returns Cancelled.
+                                tokio::select! {
+                                    biased;
+                                    () = cancellation.notified() => {}
+                                    _ = &mut permission => {
+                                        panic!("agent abandoned permission before receiving a reply");
+                                    }
+                                }
+                                responder.respond(PromptResponse::new(StopReason::Cancelled))
+                            } else {
+                                connection.send_notification(SessionNotification::new(
+                                    request.session_id,
+                                    SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                        ContentBlock::Text(TextContent::new("follow-up succeeded")),
+                                    )),
+                                ))?;
+                                responder.respond(PromptResponse::new(StopReason::EndTurn))
+                            }
+                        })?;
+                        Ok(())
+                    }
+                },
+                on_receive_request!(),
+            )
+            .connect_to(agent),
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut transport = magistr_acp::AcpTransport::new_with_args(
+        std::path::PathBuf::from("unused-in-process-agent"),
+        Vec::new(),
+        Some(directory.path().to_path_buf()),
+    )
+    .unwrap();
+    transport.connect_over(client).await.unwrap();
+
+    let policy = crate::permissions::SessionPermissionPolicy::new(
+        crate::permissions::PermissionProfile::Cautious,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        false,
+    )
+    .audit_to(None);
+    let (mut supervisor, mut events) = SessionSupervisor::start_interactive(
+        transport,
+        magistr_application::sessions::SessionOptions::new().opening_prompt("first"),
+        Box::new(policy),
+    )
+    .unwrap();
+
+    let pending_id = tokio::time::timeout(DEADLINE, async {
+        while let Some(event) = events.recv().await {
+            if let AgentEvent::PermissionRequest { id, title, .. } = event {
+                assert_eq!(title, "edit_file");
+                return id;
+            }
+        }
+        panic!("expected pending PermissionRequest before cancel");
+    })
+    .await
+    .unwrap();
+
+    supervisor.cancel_turn().unwrap();
+
+    let mut saw_permission_cancelled = false;
+    let turn_end = tokio::time::timeout(DEADLINE, async {
+        while let Some(event) = events.recv().await {
+            match event {
+                AgentEvent::PermissionCancelled { id } if id == pending_id => {
+                    saw_permission_cancelled = true;
+                }
+                AgentEvent::TurnEnded(end) => return end,
+                AgentEvent::Error(error) => panic!("unexpected session error: {error}"),
+                _ => {}
+            }
+        }
+        panic!("expected TurnEnded after cancel");
+    })
+    .await
+    .unwrap();
+    assert!(
+        saw_permission_cancelled,
+        "pending permission ask must emit AgentEvent::PermissionCancelled"
+    );
+    assert_eq!(turn_end, TurnEnd::Cancelled);
+
+    let cancelled_snapshot = supervisor.snapshot();
+    assert_eq!(cancelled_snapshot.residency, SessionResidency::Resident);
+    assert_eq!(cancelled_snapshot.active_turn, None);
+    assert!(!cancelled_snapshot.cancellation_requested);
+    assert_eq!(
+        cancelled_snapshot.last_outcome.and_then(|o| o.stop_reason),
+        Some(StopReason::Cancelled)
+    );
+
+    supervisor.send_followup(&"second".into()).unwrap();
+    let mut saw_followup_text = false;
+    let followup_end = tokio::time::timeout(DEADLINE, async {
+        while let Some(event) = events.recv().await {
+            match event {
+                AgentEvent::Text(text) if text.contains("follow-up succeeded") => {
+                    saw_followup_text = true;
+                }
+                AgentEvent::TurnEnded(end) => return end,
+                AgentEvent::Error(error) => panic!("unexpected follow-up error: {error}"),
+                _ => {}
+            }
+        }
+        panic!("expected TurnEnded on follow-up turn");
+    })
+    .await
+    .unwrap();
+    assert!(saw_followup_text);
+    assert_eq!(followup_end, TurnEnd::EndTurn);
+    assert_eq!(supervisor.turn_count(), 2);
+    assert_eq!(
+        supervisor
+            .snapshot()
+            .last_outcome
+            .and_then(|o| o.stop_reason),
+        Some(StopReason::EndTurn)
+    );
+
+    supervisor.terminate_session().await.unwrap();
+    tokio::time::timeout(DEADLINE, &mut server)
+        .await
+        .expect("agent task closes")
+        .expect("agent task finishes")
+        .expect("agent serves without error");
+}

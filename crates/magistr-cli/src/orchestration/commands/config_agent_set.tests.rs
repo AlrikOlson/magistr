@@ -122,3 +122,57 @@ fn malformed_existing_settings_are_refused_without_overwriting_them() {
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), text);
 }
+
+#[test]
+fn antigravity_is_accepted_for_default_provider_model_and_effort() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = ProjectInputs::from_lookup(dir.path(), |_| None)
+        .with_config_dir(dir.path().join("personal"));
+
+    config_agent_set("agent", "antigravity", false, None, dir.path(), &inputs).unwrap();
+    config_agent_set("model", "gemini-2.5-pro", false, None, dir.path(), &inputs).unwrap();
+    config_agent_set("effort", "high", false, None, dir.path(), &inputs).unwrap();
+
+    let personal = inputs.user_config().unwrap().value;
+    assert_eq!(
+        personal.session.default_provider.as_deref(),
+        Some("antigravity")
+    );
+    assert_eq!(
+        personal.models.for_provider("antigravity"),
+        Some("gemini-2.5-pro")
+    );
+    assert_eq!(
+        personal.efforts.get("antigravity").map(String::as_str),
+        Some("high")
+    );
+
+    config_agent_set(
+        "model",
+        "gemini-2.5-flash",
+        false,
+        Some("antigravity"),
+        dir.path(),
+        &inputs,
+    )
+    .unwrap();
+    config_agent_set(
+        "effort",
+        "low",
+        false,
+        Some("antigravity"),
+        dir.path(),
+        &inputs,
+    )
+    .unwrap();
+
+    let updated = inputs.user_config().unwrap().value;
+    assert_eq!(
+        updated.models.for_provider("antigravity"),
+        Some("gemini-2.5-flash")
+    );
+    assert_eq!(
+        updated.efforts.get("antigravity").map(String::as_str),
+        Some("low")
+    );
+}

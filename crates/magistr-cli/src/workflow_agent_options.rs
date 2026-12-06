@@ -9,7 +9,7 @@ use color_eyre::eyre;
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct WorkflowAgentOptions {
-    /// Agent to use: auto, claude, copilot, or codex
+    /// Agent to use: auto, claude, copilot, codex, or antigravity
     #[arg(long, alias = "provider")]
     pub agent: Option<String>,
     /// Model offered by the selected agent; use default to let the agent choose

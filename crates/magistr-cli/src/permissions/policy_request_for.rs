@@ -26,13 +26,21 @@ pub fn policy_request_for(
             RiskLevel::High => RiskTier::High,
         });
 
-    if let Some(command) = tool_input.get("command").and_then(|v| v.as_str()) {
+    if let Some(command) = tool_input
+        .get("command")
+        .or_else(|| tool_input.get("CommandLine"))
+        .and_then(|v| v.as_str())
+    {
         request = request.with_command(command);
     }
 
     for field in [
         "file_path",
         "path",
+        "file",
+        "Path",
+        "TargetFile",
+        "AbsolutePath",
         "notebook_path",
         "target_file",
         "source",

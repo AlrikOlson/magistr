@@ -1225,3 +1225,217 @@ fn model_choices_use_the_same_frozen_policy_as_permission_decisions() {
     policy.model_changed(Some("approved".into()));
     assert_eq!(policy.model.as_deref(), Some("approved"));
 }
+
+#[test]
+fn antigravity_tools_follow_workflow_auto_approval_cautious_safe_shell_and_protected_path_denial() {
+    // 1. mcp_magistr_edit -> auto-approved in workflow (and as a public Magistr MCP tool).
+    for kind in [None, Some(ToolKind::Edit)] {
+        let mut workflow_policy = policy(PermissionProfile::Cautious, true);
+        let req = request(
+            "mcp_magistr_edit",
+            serde_json::json!({ "file": "src/lib.rs" }),
+            kind,
+        );
+        assert_eq!(
+            workflow_policy.decide(&policy_request(&req)),
+            PolicyDecision::Allow,
+            "mcp_magistr_edit should be auto-approved in workflow mode (kind={kind:?})"
+        );
+    }
+
+    // 2. edit_file -> auto-approved in workflow mode; asks in cautious mode outside workflow.
+    for kind in [None, Some(ToolKind::Edit)] {
+        let req = request(
+            "edit_file",
+            serde_json::json!({ "TargetFile": "src/lib.rs" }),
+            kind,
+        );
+        let mut workflow_policy = policy(PermissionProfile::Cautious, true);
+        assert_eq!(
+            workflow_policy.decide(&policy_request(&req)),
+            PolicyDecision::Allow,
+            "edit_file should be auto-approved in workflow mode (kind={kind:?})"
+        );
+        let mut cautious_policy = policy(PermissionProfile::Cautious, false);
+        assert_eq!(
+            cautious_policy.decide(&policy_request(&req)),
+            PolicyDecision::Ask(RiskTier::Medium),
+            "edit_file should ask outside workflow mode under cautious profile (kind={kind:?})"
+        );
+    }
+
+    // 3. write_file targeting a protected path (.magistr/plan.db) -> denied even in workflow/yolo.
+    for (profile, kind) in [
+        (PermissionProfile::Cautious, None),
+        (PermissionProfile::Cautious, Some(ToolKind::Edit)),
+        (PermissionProfile::Yolo, None),
+        (PermissionProfile::Yolo, Some(ToolKind::Edit)),
+    ] {
+        let mut protected_policy = CockpitPolicy::new(
+            profile,
+            Vec::new(),
+            Vec::new(),
+            vec![PathBuf::from("/project/.magistr/plan.db")],
+            true,
+        )
+        .rooted_at(Some(PathBuf::from("/project")))
+        .audit_to(None);
+        let req = request(
+            "write_file",
+            serde_json::json!({ "Path": ".magistr/plan.db" }),
+            kind,
+        );
+        assert_eq!(
+            protected_policy.decide(&policy_request(&req)),
+            PolicyDecision::Deny,
+            "write_file to protected path must be denied ({profile}, kind={kind:?})"
+        );
+    }
+
+    // 4. run_command with safe command ("cargo test") -> auto-approved in cautious outside workflow and in workflow.
+    for (workflow, kind) in [
+        (false, None),
+        (false, Some(ToolKind::Execute)),
+        (true, None),
+        (true, Some(ToolKind::Execute)),
+    ] {
+        let mut shell_policy = policy(PermissionProfile::Cautious, workflow);
+        let req = request(
+            "run_command",
+            serde_json::json!({ "CommandLine": "cargo test" }),
+            kind,
+        );
+        assert_eq!(
+            shell_policy.decide(&policy_request(&req)),
+            PolicyDecision::Allow,
+            "safe run_command should be allowed (workflow={workflow}, kind={kind:?})"
+        );
+    }
+
+    // 5. run_command with destructive command ("rm -rf /") -> asks under cautious outside workflow; workflow auto-approves.
+    for kind in [None, Some(ToolKind::Execute)] {
+        let req = request(
+            "run_command",
+            serde_json::json!({ "CommandLine": "rm -rf /" }),
+            kind,
+        );
+        let mut cautious_policy = policy(PermissionProfile::Cautious, false);
+        assert_eq!(
+            cautious_policy.decide(&policy_request(&req)),
+            PolicyDecision::Ask(RiskTier::High),
+            "destructive run_command must ask under cautious outside workflow (kind={kind:?})"
+        );
+        let mut workflow_policy = policy(PermissionProfile::Cautious, true);
+        assert_eq!(
+            workflow_policy.decide(&policy_request(&req)),
+            PolicyDecision::Allow,
+            "run_command is auto-approved in workflow mode (kind={kind:?})"
+        );
+    }
+}
+
+#[test]
+fn agy_acp_run_prefixed_mcp_and_command_line_titles_respect_policy_and_protected_paths() {
+    // 1. "Run mcp_magistr_read" and "Run mcp_magistr_edit" on an ordinary file
+    //    are approved in both trusted (non-workflow) and workflow sessions.
+    for (title, input) in [
+        (
+            "Run mcp_magistr_read",
+            serde_json::json!({ "file": "notes.txt" }),
+        ),
+        (
+            "Run mcp_magistr_edit",
+            serde_json::json!({ "file": "notes.txt", "op": "replace_text", "old": "a", "new": "b" }),
+        ),
+    ] {
+        for (profile, workflow) in [
+            (PermissionProfile::Trusted, false),
+            (PermissionProfile::Cautious, true),
+        ] {
+            for kind in [None, Some(ToolKind::Other)] {
+                let mut pol = policy(profile, workflow);
+                let req = request(title, input.clone(), kind);
+                assert_eq!(
+                    pol.decide(&policy_request(&req)),
+                    PolicyDecision::Allow,
+                    "{title} on notes.txt should be allowed ({profile}, workflow={workflow}, kind={kind:?})"
+                );
+            }
+        }
+    }
+
+    // 2. Protected-path denial blocks Magistr MCP write tools even when
+    //    tool_kind is Some(ToolKind::Other) or None and profile is Yolo + workflow.
+    for (title, input) in [
+        (
+            "Run mcp_magistr_edit",
+            serde_json::json!({ "file": ".magistr/plan.db", "op": "replace_text", "old": "a", "new": "b" }),
+        ),
+        (
+            "mcp__magistr__edit",
+            serde_json::json!({ "file": ".magistr/plan.db", "op": "replace_text", "old": "a", "new": "b" }),
+        ),
+        (
+            "mcp_magistr_magistr_write",
+            serde_json::json!({ "path": ".magistr/plan.db", "content": "corrupt" }),
+        ),
+        (
+            "Run mcp_magistr_files",
+            serde_json::json!({ "op": "delete", "from": ".magistr/plan.db" }),
+        ),
+    ] {
+        for kind in [None, Some(ToolKind::Other)] {
+            let mut protected_policy = CockpitPolicy::new(
+                PermissionProfile::Yolo,
+                Vec::new(),
+                Vec::new(),
+                vec![PathBuf::from("/project/.magistr/plan.db")],
+                true,
+            )
+            .rooted_at(Some(PathBuf::from("/project")))
+            .audit_to(None);
+            let req = request(title, input.clone(), kind);
+            assert_eq!(
+                protected_policy.decide(&policy_request(&req)),
+                PolicyDecision::Deny,
+                "{title} targeting .magistr/plan.db must be denied (kind={kind:?})"
+            );
+        }
+    }
+
+    // 3. "Run tests" without an mcp_ remainder is not treated as an MCP tool.
+    let mut cautious_policy = policy(PermissionProfile::Cautious, false);
+    assert_eq!(
+        cautious_policy.decide(&policy_request(&request(
+            "Run tests",
+            serde_json::json!({}),
+            Some(ToolKind::Other),
+        ))),
+        PolicyDecision::Ask(RiskTier::High)
+    );
+
+    // 4. Shell request with title = "echo hi" + rawInput.CommandLine + ToolKind::Execute.
+    for workflow in [false, true] {
+        let mut pol = policy(PermissionProfile::Cautious, workflow);
+        let req = request(
+            "echo hi",
+            serde_json::json!({ "CommandLine": "echo hi" }),
+            Some(ToolKind::Execute),
+        );
+        assert_eq!(
+            pol.decide(&policy_request(&req)),
+            PolicyDecision::Allow,
+            "safe CommandLine shell call should be allowed (workflow={workflow})"
+        );
+    }
+
+    let mut cautious_shell = policy(PermissionProfile::Cautious, false);
+    assert_eq!(
+        cautious_shell.decide(&policy_request(&request(
+            "rm -rf /",
+            serde_json::json!({ "CommandLine": "rm -rf /" }),
+            Some(ToolKind::Execute),
+        ))),
+        PolicyDecision::Ask(RiskTier::High)
+    );
+}

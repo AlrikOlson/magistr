@@ -33,10 +33,8 @@ pub(crate) fn build_command(cli_path: &Path, cli_args: &[String], cwd: Option<&P
         .kill_on_drop(true);
     configure_agent_subprocess(&mut cmd);
 
-    // The agent inherits our environment minus the loader/injection variables
-    // and the nested-session guard, and learns who launched it.
+    // The agent inherits our environment minus loader/injection variables.
     let mut env_vars: std::collections::HashMap<String, String> = env::vars().collect();
-    env_vars.remove("CLAUDECODE");
     for var in [
         "LD_PRELOAD",
         "LD_LIBRARY_PATH",
@@ -46,10 +44,6 @@ pub(crate) fn build_command(cli_path: &Path, cli_args: &[String], cwd: Option<&P
     ] {
         env_vars.remove(var);
     }
-    env_vars.insert(
-        "CLAUDE_CODE_ENTRYPOINT".to_string(),
-        "sdk-rust-acp".to_string(),
-    );
     cmd.env_clear().envs(env_vars);
     cmd
 }
@@ -123,3 +117,7 @@ fn configure_agent_subprocess(cmd: &mut Command) {
 
 #[cfg(not(unix))]
 fn configure_agent_subprocess(_cmd: &mut Command) {}
+
+#[cfg(test)]
+#[path = "spawn.tests.rs"]
+mod tests;

@@ -148,3 +148,33 @@ fn a_glob_shaped_program_or_an_empty_tool_is_no_scope() {
         None
     );
 }
+
+#[test]
+fn antigravity_path_and_command_fields_scope_identically() {
+    for field in ["file", "Path", "TargetFile", "AbsolutePath"] {
+        let scope = DelegationScope::of(
+            "edit_file",
+            &serde_json::json!({field: "crates/magistr-desktop/src/view.rs"}),
+            None,
+        )
+        .expect("a scope");
+        assert_eq!(scope.key, "edit_file:crates/magistr-desktop");
+        assert!(holds(
+            &scope,
+            &PolicyRequest::tool("edit_file").with_path("crates/magistr-desktop/src/view.rs")
+        ));
+    }
+
+    let command_scope = DelegationScope::of(
+        "run_command",
+        &serde_json::json!({"CommandLine": "cd crates/x && cargo nextest run"}),
+        None,
+    )
+    .expect("a command scope");
+    assert_eq!(command_scope.key, "run_command:cargo");
+    assert_eq!(command_scope.subject, "run_command \u{b7} cargo");
+    assert!(holds(
+        &command_scope,
+        &PolicyRequest::tool("run_command").with_command("cargo test")
+    ));
+}

@@ -81,8 +81,13 @@ pub(super) async fn run(
     }
     let mut inner = state.lock().expect("supervisor state lock poisoned");
     if let Err(error) = &result {
-        inner.finish(SessionResidency::Failed, &error.to_string());
-        inner.emit(Err(acp_error(error.to_string())));
+        let message = format_provider_error(&inner, error.to_string());
+        inner.finish(SessionResidency::Failed, &message);
+        inner.emit(Err(acp_error(message.clone())));
+        inner.messages = None;
+        inner.cockpit_events = None;
+        inner.snapshot.client_attached = false;
+        return Err(acp_error(message));
     } else if inner.snapshot.residency == SessionResidency::Resident {
         inner.finish(
             SessionResidency::Terminated,
@@ -206,9 +211,15 @@ async fn run_loop(
                 }
                 Some(Command::List { reply }) => {
                     control = Some(Box::pin(async move {
-                        let result = transport.list_sessions(None).await
-                            .map_err(|error| acp_error(format!("list_sessions failed: {error}")));
-                        state.lock().expect("supervisor state lock poisoned").control_busy = false;
+                        let result = transport.list_sessions(None).await;
+                        let mut inner = state.lock().expect("supervisor state lock poisoned");
+                        inner.control_busy = false;
+                        let result = result.map_err(|error| {
+                            acp_error(format_provider_error(
+                                &inner,
+                                format!("list_sessions failed: {error}"),
+                            ))
+                        });
                         let _ = reply.send(result);
                     }));
                 }
@@ -217,12 +228,14 @@ async fn run_loop(
                     control = Some(Box::pin(async move {
                         let result = if let Some(session_id) = session_id {
                             transport.set_config_option(session_id, config_id, value).await
-                                .map_err(|error| acp_error(format!("set_config_option failed: {error}")))
+                                .map_err(|error| format!("set_config_option failed: {error}"))
                         } else {
-                            Err(acp_error("Session not initialized — cannot set config option"))
+                            Err("Session not initialized — cannot set config option".to_owned())
                         };
                         let mut inner = state.lock().expect("supervisor state lock poisoned");
                         inner.control_busy = false;
+                        let result = result
+                            .map_err(|error| acp_error(format_provider_error(&inner, error)));
                         if let Ok(options) = &result {
                             inner.config_options.clone_from(options);
                             inner.history.observe_configuration(options);
@@ -394,7 +407,20 @@ fn start_next(
     true
 }
 
-fn fail(inner: &mut Inner, error: String) {
+pub(super) fn format_provider_error(inner: &Inner, error: String) -> String {
+    if inner
+        .history
+        .conversation()
+        .is_some_and(|conversation| conversation.provider == "antigravity")
+    {
+        crate::agent::resolved_session_spec::format_antigravity_auth_error(&error).unwrap_or(error)
+    } else {
+        error
+    }
+}
+
+pub(super) fn fail(inner: &mut Inner, error: String) {
+    let error = format_provider_error(inner, error);
     inner.finish(SessionResidency::Failed, &error);
     inner.emit(Err(acp_error(error)));
 }

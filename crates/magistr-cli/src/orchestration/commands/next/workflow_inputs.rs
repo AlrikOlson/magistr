@@ -18,10 +18,14 @@ pub(super) fn workflow_inputs(
         .expect("prepare freezes a selection")
         .agent
         .as_str();
-    if !["claude", "copilot", "codex"].contains(&agent) {
+    if !["claude", "copilot", "codex", "antigravity"].contains(&agent) {
         eyre::bail!(
-            "Agent {agent} cannot edit this project. Choose claude, copilot, or codex for next and next-loop"
+            "Agent {agent} cannot edit this project. Choose claude, copilot, codex, or antigravity for next and next-loop"
         );
     }
     Ok(prepared)
 }
+
+#[cfg(test)]
+#[path = "workflow_inputs.tests.rs"]
+mod tests;
