@@ -71,6 +71,7 @@ type ObservedCapabilities = Arc<Mutex<Vec<(String, Option<ClientCapabilities>)>>
 struct StubWorkflow {
     unified: UnifiedService,
     context_payload: Value,
+    plan_status_payload: Value,
     observed_capabilities: ObservedCapabilities,
 }
 
@@ -103,6 +104,22 @@ impl ServerHandler for StubWorkflow {
                 .clone(),
             ),
         ));
+        if !result.tools.iter().any(|t| t.name == "plan_status") {
+            result.tools.push(Tool::new(
+                "plan_status",
+                "Search titles, descriptions and acceptance.",
+                Arc::new(
+                    json!({
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": true
+                    })
+                    .as_object()
+                    .expect("object schema")
+                    .clone(),
+                ),
+            ));
+        }
         Ok(result)
     }
 
@@ -119,6 +136,13 @@ impl ServerHandler for StubWorkflow {
             let mut result =
                 CallToolResult::success(vec![ContentBlock::text(self.context_payload.to_string())]);
             result.structured_content = Some(self.context_payload.clone());
+            return Ok(result.into());
+        }
+        if request.name == "plan_status" {
+            let mut result = CallToolResult::success(vec![ContentBlock::text(
+                self.plan_status_payload.to_string(),
+            )]);
+            result.structured_content = Some(self.plan_status_payload.clone());
             return Ok(result.into());
         }
         self.unified.call_tool(request, context).await
@@ -218,12 +242,13 @@ struct TestHarness {
 }
 
 impl TestHarness {
-    async fn start(enable_ui: bool, context_payload: Value) -> Self {
+    async fn start(enable_ui: bool, context_payload: Value, plan_status_payload: Value) -> Self {
         let forward = ForwardClient::default();
         let observed_capabilities = Arc::new(Mutex::new(Vec::new()));
         let workflow_srv = StubWorkflow {
             unified: build_workflow_unified(),
             context_payload,
+            plan_status_payload,
             observed_capabilities: Arc::clone(&observed_capabilities),
         };
         let (wf_server_io, wf_client_io) = tokio::io::duplex(256 * 1024);
@@ -335,23 +360,17 @@ fn normalize_finish_timestamps(value: &mut Value) {
     }
 }
 
-#[tokio::test]
-async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
-    let sample_context = json!({
-        "version": 1,
-        "project_id": "test-unified-mcp",
-        "phase": "implementing",
-        "checks": []
-    });
-    let all_ui_uris = [
-        AppViews::OVERVIEW_URI,
-        AppViews::CHECK_CARD_URI,
-        AppViews::STEP_RECEIPT_URI,
-    ];
-
-    // Plain client (enable_ui: false): byte-for-byte unchanged tools/resources/calls.
-    let plain = TestHarness::start(false, sample_context.clone()).await;
+async fn assert_plain_tools_and_resources(plain: &TestHarness, all_ui_uris: &[&str]) {
     let direct_tools = plain.catalog.direct_tools();
+    assert_eq!(direct_tools.len(), 12, "expected 12 direct tools");
+    assert!(
+        !plain
+            .catalog
+            .operation("plan_status")
+            .expect("plan_status in catalog")
+            .direct,
+        "plan_status must remain non-direct in catalog"
+    );
     let direct_json = serde_json::to_string(&direct_tools).expect("serialize direct tools");
 
     let plain_list = plain
@@ -364,6 +383,10 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         serde_json::to_string(&plain_list.tools).expect("serialize plain tools"),
         direct_json,
         "plain client tools/list must match Catalog::direct_tools() byte-for-byte"
+    );
+    assert!(
+        !plain_list.tools.iter().any(|t| t.name == "plan_status"),
+        "plain client must not list non-direct plan_status"
     );
     for tool in &plain_list.tools {
         if let Some(meta) = &tool.meta {
@@ -395,7 +418,7 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         "plain client resources/list must match UnifiedService"
     );
 
-    for uri in all_ui_uris {
+    for &uri in all_ui_uris {
         assert!(
             plain
                 .client
@@ -418,6 +441,24 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         serde_json::to_string(&plain.expected_pinned.contents).expect("serialize expected pinned"),
         "non-UI resource read must stay unchanged"
     );
+}
+
+async fn assert_plain_calls(
+    plain: &TestHarness,
+    sample_context: &Value,
+) -> rmcp::model::CallToolResult {
+    let plan_err = plain
+        .client
+        .peer()
+        .call_tool(call_params("plan_status", json!({})))
+        .await
+        .expect_err("plain client must not call non-direct plan_status directly");
+    assert!(
+        plan_err
+            .to_string()
+            .contains("Use execute to call discovered operations."),
+        "unexpected plain plan_status error: {plan_err}"
+    );
 
     let context_call = plain
         .client
@@ -435,7 +476,7 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         .expect("plain text context response");
     assert_eq!(
         serde_json::from_str::<Value>(&text.text).expect("parse context JSON"),
-        sample_context
+        *sample_context
     );
 
     let plain_check = plain
@@ -482,27 +523,24 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         plain_finish.meta.is_none(),
         "plain finish_step must return meta: None"
     );
-    {
-        let observed = plain
-            .observed_capabilities
-            .lock()
-            .expect("plain observed_capabilities");
-        let finish_caps = observed
-            .iter()
-            .find(|(name, _)| name == "finish_step")
-            .expect("StubWorkflow observed plain finish_step")
-            .1
-            .as_ref();
-        assert!(
-            !AppViews::supports_mcp_apps(finish_caps),
-            "plain client must not forward io.modelcontextprotocol/ui capability"
-        );
-    }
-    plain.shutdown().await;
+    let observed = plain
+        .observed_capabilities
+        .lock()
+        .expect("plain observed_capabilities");
+    let finish_caps = observed
+        .iter()
+        .find(|(name, _)| name == "finish_step")
+        .expect("StubWorkflow observed plain finish_step")
+        .1
+        .as_ref();
+    assert!(
+        !AppViews::supports_mcp_apps(finish_caps),
+        "plain client must not forward io.modelcontextprotocol/ui capability"
+    );
+    plain_finish
+}
 
-    // MCP Apps client (enable_ui: true): decorates context, check_step, finish_step,
-    // serves all 3 ui:// views, and forwards io.modelcontextprotocol/ui capability.
-    let apps = TestHarness::start(true, sample_context).await;
+async fn assert_apps_tool_list(apps: &TestHarness) {
     let direct_tools = apps.catalog.direct_tools();
     let apps_list = apps
         .client
@@ -510,7 +548,7 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         .list_tools(None)
         .await
         .expect("apps tools/list");
-    assert_eq!(apps_list.tools.len(), direct_tools.len());
+    assert_eq!(apps_list.tools.len(), direct_tools.len() + 1);
 
     let expected_direct_names = [
         "context",
@@ -580,10 +618,44 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         "finish_step must not declare aux_pane"
     );
 
+    assert_eq!(
+        apps_list
+            .tools
+            .iter()
+            .filter(|t| t.name == "plan_status")
+            .count(),
+        1,
+        "plan_status must be appended once for MCP Apps clients"
+    );
+    let plan_tool = apps_list
+        .tools
+        .iter()
+        .find(|t| t.name == "plan_status")
+        .expect("plan_status tool");
+    let plan_meta = plan_tool.meta.as_ref().expect("plan_status _meta");
+    assert_eq!(
+        plan_meta.get("ui"),
+        Some(&json!({
+            "resourceUri": AppViews::PLAN_BOARD_URI,
+            "visibility": ["app"]
+        }))
+    );
+    assert_eq!(
+        plan_meta.get(AppViews::ANTIGRAVITY_META_KEY),
+        Some(&json!({
+            "entrypoints": [{ "type": "global", "title": "Magistr Plan" }]
+        }))
+    );
+
     let unchanged_count = apps_list
         .tools
         .iter()
-        .filter(|t| !matches!(t.name.as_ref(), "context" | "check_step" | "finish_step"))
+        .filter(|t| {
+            !matches!(
+                t.name.as_ref(),
+                "context" | "check_step" | "finish_step" | "plan_status"
+            )
+        })
         .map(|wire_tool| {
             let baseline_tool = direct_tools
                 .iter()
@@ -598,14 +670,26 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         })
         .count();
     assert_eq!(unchanged_count, 9);
+}
 
+async fn assert_apps_ui_resources(apps: &TestHarness) {
     let apps_resources = apps
         .client
         .peer()
         .list_resources(None)
         .await
         .expect("apps resources/list");
-    for &(uri, expected_html) in AppViews::registered_html() {
+    let registered = AppViews::registered_html();
+    assert_eq!(registered.len(), 4);
+    assert_eq!(
+        apps_resources
+            .resources
+            .iter()
+            .filter(|r| AppViews::is_ui_uri(&r.uri))
+            .count(),
+        4
+    );
+    for &(uri, expected_html) in registered {
         let res = apps_resources
             .resources
             .iter()
@@ -642,6 +726,35 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
             other => panic!("expected text resource contents, got {other:?}"),
         }
     }
+}
+
+async fn assert_apps_tool_calls(
+    apps: &TestHarness,
+    sample_plan_status: &Value,
+    plain_finish: &rmcp::model::CallToolResult,
+) {
+    let plan_call = apps
+        .client
+        .peer()
+        .call_tool(call_params("plan_status", json!({})))
+        .await
+        .expect("apps call_tool(plan_status)");
+    assert_ne!(
+        plan_call.is_error,
+        Some(true),
+        "apps plan_status failed: {plan_call:?}"
+    );
+    assert_eq!(
+        plan_call.structured_content,
+        Some(sample_plan_status.clone())
+    );
+    let plan_text = plan_call.content[0]
+        .as_text()
+        .expect("apps text plan_status response");
+    assert_eq!(
+        serde_json::from_str::<Value>(&plan_text.text).expect("parse plan_status JSON"),
+        *sample_plan_status
+    );
 
     let apps_check = apps
         .client
@@ -688,16 +801,18 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
             .observed_capabilities
             .lock()
             .expect("apps observed_capabilities");
-        let finish_caps = observed
-            .iter()
-            .find(|(name, _)| name == "finish_step")
-            .expect("StubWorkflow observed apps finish_step")
-            .1
-            .as_ref();
-        assert!(
-            AppViews::supports_mcp_apps(finish_caps),
-            "Service::invoke must forward io.modelcontextprotocol/ui capability to StubWorkflow"
-        );
+        for expected_tool in ["plan_status", "finish_step"] {
+            let caps = observed
+                .iter()
+                .find(|(name, _)| name == expected_tool)
+                .unwrap_or_else(|| panic!("StubWorkflow observed apps {expected_tool}"))
+                .1
+                .as_ref();
+            assert!(
+                AppViews::supports_mcp_apps(caps),
+                "Service::invoke must forward io.modelcontextprotocol/ui capability for {expected_tool}"
+            );
+        }
     }
 
     let mut plain_norm = plain_finish
@@ -728,6 +843,66 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
     );
     assert_eq!(receipt_checks[0]["reused"], false);
     assert!(receipt_checks[0]["duration_ms"].is_u64());
+}
 
+#[tokio::test]
+async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
+    let sample_context = json!({
+        "version": 1,
+        "project_id": "test-unified-mcp",
+        "phase": "implementing",
+        "checks": []
+    });
+    let sample_plan_status = json!({
+        "project_id": "test-unified-mcp",
+        "counts": {
+            "idea": 0,
+            "to_do": 1,
+            "in_progress": 1,
+            "waiting": 0,
+            "done": 0,
+            "retired": 0,
+            "total": 2,
+            "waiting_on": { "disproved": 0, "condition": 0, "person": 0, "outside": 0, "total": 0 }
+        },
+        "next": "agy-plan-board",
+        "active_total": 2,
+        "omitted_active": 0,
+        "match_count": 2,
+        "tasks": [
+            {
+                "id": "agy-plan-board",
+                "title": "A full page in the Antigravity App shows the whole plan by feature",
+                "name": "Plan board",
+                "status": "in_progress",
+                "priority": 100,
+                "band": "critical",
+                "deps": [],
+                "feature": "Antigravity"
+            }
+        ],
+        "recent_done": [],
+        "note": "",
+        "next_page": null
+    });
+    let all_ui_uris = [
+        AppViews::OVERVIEW_URI,
+        AppViews::CHECK_CARD_URI,
+        AppViews::STEP_RECEIPT_URI,
+        AppViews::PLAN_BOARD_URI,
+    ];
+
+    // Plain client (enable_ui: false): byte-for-byte unchanged tools/resources/calls.
+    let plain = TestHarness::start(false, sample_context.clone(), sample_plan_status.clone()).await;
+    assert_plain_tools_and_resources(&plain, &all_ui_uris).await;
+    let plain_finish = assert_plain_calls(&plain, &sample_context).await;
+    plain.shutdown().await;
+
+    // MCP Apps client (enable_ui: true): decorates context/check_step/finish_step, appends
+    // plan_status, serves all 4 ui:// views, and forwards io.modelcontextprotocol/ui capability.
+    let apps = TestHarness::start(true, sample_context, sample_plan_status.clone()).await;
+    assert_apps_tool_list(&apps).await;
+    assert_apps_ui_resources(&apps).await;
+    assert_apps_tool_calls(&apps, &sample_plan_status, &plain_finish).await;
     apps.shutdown().await;
 }

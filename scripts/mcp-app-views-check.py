@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import time
 
 from playwright.sync_api import sync_playwright
 
@@ -20,6 +21,7 @@ VIEWS_DIR = ROOT / "crates/magistr-workflow/src/mcp/views"
 OVERVIEW_HTML_PATH = VIEWS_DIR / "overview.html"
 CHECK_CARD_HTML_PATH = VIEWS_DIR / "check-card.html"
 STEP_RECEIPT_HTML_PATH = VIEWS_DIR / "step-receipt.html"
+PLAN_BOARD_HTML_PATH = VIEWS_DIR / "plan-board.html"
 MAX_HTML_BYTES = 10 * 1024 * 1024
 MAX_INLINE_HEIGHT = 800
 
@@ -2259,6 +2261,1217 @@ def run_inline_cards_checks(capture_dir: Path | None, write_receipt: bool = True
     return receipt
 
 
+FORBIDDEN_PLAN_MUTATING_OPS = {
+    "plan_export",
+    "plan_start_task",
+    "plan_complete_task",
+    "plan_add_task",
+    "plan_set_status",
+    "plan_update_task",
+    "plan_retire_task",
+    "plan_reprioritize",
+    "plan_set_waiting_on",
+    "plan_clear_waiting_on",
+    "plan_set_feature",
+    "plan_link",
+    "write",
+    "edit",
+    "arrange_steps",
+    "start_step",
+    "record_progress",
+    "check_step",
+    "finish_step",
+}
+
+
+def build_plan_board_tasks() -> list[dict]:
+    return [
+        {
+            "id": "agy-session-provider",
+            "title": "magistr start, next and next-loop can run Antigravity sessions through agy's protocol server",
+            "name": "Session provider",
+            "status": "to_do",
+            "priority": 100,
+            "feature": "Antigravity",
+            "description": "Drive Antigravity ACP stdio sessions across start, next, and next-loop.",
+            "content": {
+                "version": 1,
+                "summary": "Run Antigravity agent sessions through agy's ACP stdio protocol server.",
+                "facts": [
+                    {"label": "Protocol", "value": "ACP v1 over stdio"},
+                    {"label": "Owner", "value": "magistr-cli"},
+                ],
+                "sections": [
+                    {
+                        "heading": "Capabilities",
+                        "prose": "Supports session launch, resume, and clear sign-in guidance.",
+                        "list": [
+                            {"text": "Session start and resume", "done": True},
+                            {"text": "Login prompt diagnostics", "done": False},
+                        ],
+                    }
+                ],
+            },
+            "acceptance": [
+                "magistr start launches agy acp cleanly",
+                "Sign-in errors guide the user to agy acp --login",
+            ],
+            "deps": ["app-view-serving"],
+            "refs": ["decision:10", "step:session-provider"],
+            "shared": True,
+            "created_at": "2026-12-05T10:00:00+00:00",
+            "updated_at": "2026-12-05T22:00:00+00:00",
+        },
+        {
+            "id": "agy-plan-board",
+            "title": "A full page in the Antigravity App shows the whole plan by feature, with readiness, blockers and dependencies render (v2)",
+            "name": "Plan board",
+            "status": "in_progress",
+            "priority": 100,
+            "feature": "Antigravity",
+            "description": "Self-contained full-page Plan Board view grouped by feature with live readiness and dependency navigation.",
+            "content": {
+                "version": 1,
+                "summary": "Self-contained full-page Plan Board view grouped by feature with live readiness and dependency navigation.",
+                "facts": [
+                    {"label": "Surface", "value": "Full-page MCP App"},
+                    {"label": "Access", "value": "Read-only native plan"},
+                    {"label": "Search", "value": "Literal phrase match"},
+                ],
+                "sections": [
+                    {
+                        "heading": "Board capabilities",
+                        "prose": "Streams all plan pages without blocking input and opens a sticky task inspector.",
+                        "list": [
+                            {"text": "Feature grouping with readiness counts", "done": True},
+                            {"text": "Clickable dependency navigation", "done": True},
+                            {"text": "Literal phrase search excerpts", "done": True},
+                        ],
+                    }
+                ],
+            },
+            "acceptance": [
+                "Groups tasks by feature and highlights Next ready spotlight",
+                "Opens task drawer with summary, acceptance criteria, deps, and Decision #12",
+                "Handles 500-task paging without dropping search keystrokes",
+            ],
+            "deps": ["app-view-serving", "agy-session-provider"],
+            "refs": ["decision:12", "step:plan-board"],
+            "shared": True,
+            "created_at": "2026-12-05T11:00:00+00:00",
+            "updated_at": "2026-12-05T23:45:00+00:00",
+        },
+        {
+            "id": "published-plugin",
+            "title": "Submit the Antigravity marketplace plugin listing with verified screenshots",
+            "name": "Published plugin",
+            "status": "waiting",
+            "priority": 140,
+            "feature": "Antigravity",
+            "description": "Requires owner review of public listing copy and manual partner intake form submission.",
+            "acceptance": ["Partner intake form submitted by owner"],
+            "deps": ["agy-plan-board"],
+            "refs": ["decision:11"],
+            "waiting_on": {
+                "kind": "person",
+                "reason": "Owner must submit the partner intake form and approve listing copy.",
+                "evidence": "decision:11",
+                "waiting_since": "2026-12-05T18:30:00+00:00",
+            },
+            "shared": True,
+            "created_at": "2026-12-05T12:00:00+00:00",
+            "updated_at": "2026-12-05T18:30:00+00:00",
+        },
+        {
+            "id": "sidecar-bridge",
+            "title": "Desktop sidecar connects workspace notifications to live sessions",
+            "name": "Sidecar bridge",
+            "status": "to_do",
+            "priority": 200,
+            "feature": "Antigravity",
+            "description": "Blocked until the ACP session provider is ready to stream events.",
+            "acceptance": ["Sidecar routes prompts to active session"],
+            "deps": ["agy-session-provider"],
+            "refs": ["decision:9"],
+            "shared": True,
+            "created_at": "2026-12-05T12:15:00+00:00",
+            "updated_at": "2026-12-05T12:15:00+00:00",
+        },
+        {
+            "id": "workspace-routing-split",
+            "title": "Split workspace-routing skill under the 24 KB plugin body limit",
+            "name": "Workspace routing split",
+            "status": "to_do",
+            "priority": 180,
+            "feature": "Platform",
+            "description": "Ensure render (v2) plugin manifest keeps every skill file under 24,000 bytes.",
+            "acceptance": ["Skill templates pass agy plugin validate --strict"],
+            "deps": [],
+            "refs": ["decision:12"],
+            "shared": True,
+            "created_at": "2026-12-05T13:00:00+00:00",
+            "updated_at": "2026-12-05T13:00:00+00:00",
+        },
+        {
+            "id": "protocol-schema-guard",
+            "title": "Validate host context CSS variables against published view themes",
+            "name": "Protocol schema guard",
+            "status": "idea",
+            "priority": 300,
+            "feature": "Platform",
+            "description": "Explore automated contrast validation across light and dark palettes.",
+            "acceptance": ["All text tokens meet WCAG AA contrast"],
+            "deps": [],
+            "refs": [],
+            "shared": True,
+            "created_at": "2026-12-05T13:30:00+00:00",
+            "updated_at": "2026-12-05T13:30:00+00:00",
+        },
+        {
+            "id": "verify-plan-view",
+            "title": "Headless Playwright harness exercises paging, search, and detail navigation",
+            "name": "Plan view check",
+            "status": "to_do",
+            "priority": 160,
+            "feature": "Verification",
+            "description": "Runs static sandbox, concurrency, and layout checks in Chromium.",
+            "acceptance": [
+                "Verifies literal phrase search including render (v2) with parens",
+                "Captures light and dark screenshots at 1280x820",
+            ],
+            "deps": ["app-view-serving"],
+            "refs": ["step:verify-plan-view"],
+            "shared": True,
+            "created_at": "2026-12-05T14:00:00+00:00",
+            "updated_at": "2026-12-05T14:00:00+00:00",
+        },
+        {
+            "id": "app-view-serving",
+            "title": "Serve self-contained HTML views to MCP Apps hosts",
+            "name": "App view serving",
+            "status": "done",
+            "priority": 100,
+            "feature": "Antigravity",
+            "description": "Delivers overview, check-card, and step-receipt resources.",
+            "acceptance": ["Non-UI clients receive plain text unchanged"],
+            "deps": [],
+            "refs": ["decision:10"],
+            "shared": True,
+            "created_at": "2026-12-05T08:00:00+00:00",
+            "updated_at": "2026-12-05T23:00:00+00:00",
+        },
+        {
+            "id": "legacy-preview-card",
+            "title": "Old external preview bridge superseded by MCP Apps",
+            "name": "Legacy preview card",
+            "status": "retired",
+            "priority": 400,
+            "feature": "Verification",
+            "description": "Retired external preview helper.",
+            "retired_reason": "Superseded by self-contained ui:// MCP App resources.",
+            "acceptance": [],
+            "deps": [],
+            "refs": [],
+            "shared": True,
+            "created_at": "2026-12-03T10:00:00+00:00",
+            "updated_at": "2026-12-04T19:00:00+00:00",
+        },
+    ]
+
+
+def build_500_task_fixtures() -> list[dict]:
+    features = ["Antigravity", "Platform", "Verification", "Operations"]
+    tasks: list[dict] = [
+        {
+            "id": "done-foundation",
+            "title": "Foundation workspace contracts verified",
+            "name": "Foundation contracts",
+            "status": "done",
+            "priority": 50,
+            "feature": "Platform",
+            "description": "Completed baseline contracts.",
+            "acceptance": ["Contracts compile"],
+            "deps": [],
+            "refs": [],
+            "shared": True,
+            "created_at": "2026-12-01T00:00:00+00:00",
+            "updated_at": "2026-12-02T00:00:00+00:00",
+        }
+    ]
+    for i in range(1, 501):
+        tid = f"task-{i:03d}"
+        feat = features[(i - 1) % len(features)]
+        if i == 1:
+            status = "to_do"
+            deps = ["done-foundation"]
+            waiting_on = None
+        elif i <= 5:
+            status = "in_progress"
+            deps = []
+            waiting_on = None
+        elif i % 16 == 0:
+            status = "waiting"
+            deps = []
+            waiting_on = {
+                "kind": "condition" if i % 32 == 0 else "person",
+                "reason": f"Waiting for verification sign-off batch {i // 16}.",
+                "waiting_since": "2026-12-05T16:00:00+00:00",
+            }
+        elif i % 25 == 0:
+            status = "idea"
+            deps = []
+            waiting_on = None
+        elif i % 7 == 0:
+            status = "to_do"
+            deps = ["task-001"]
+            waiting_on = None
+        else:
+            status = "to_do"
+            deps = ["done-foundation"] if i % 3 == 0 else []
+            waiting_on = None
+
+        row: dict = {
+            "id": tid,
+            "title": f"Task {i:03d}: verify {feat} scale behavior and cursor paging",
+            "name": f"Scale task {i:03d}",
+            "status": status,
+            "priority": 50 + i,
+            "feature": feat,
+            "description": f"Generated scale item {i:03d} for 500-task plan board verification.",
+            "acceptance": [f"Task {i:03d} loads without dropping keystrokes"],
+            "deps": deps,
+            "refs": ["decision:12"] if i % 20 == 0 else [],
+            "shared": True,
+            "created_at": "2026-12-05T10:00:00+00:00",
+            "updated_at": "2026-12-05T10:00:00+00:00",
+        }
+        if waiting_on is not None:
+            row["waiting_on"] = waiting_on
+        tasks.append(row)
+    return tasks
+
+
+def build_plan_board_host_html(
+    view_html: str,
+    tasks: list[dict],
+    project_id: str = "magistr-5a5bc6",
+    mock_mode: str = "direct",
+    mock_delay_ms: int = 0,
+    init_tool_name: str | None = None,
+) -> str:
+    escaped_srcdoc = html.escape(view_html, quote=True)
+    init_host_context: dict = {"theme": "light", "styles": {"variables": LIGHT_HOST_VARS}}
+    if init_tool_name is not None:
+        init_host_context["toolInfo"] = {"tool": {"name": init_tool_name}}
+    harness_config = json.dumps(
+        {
+            "initHostContext": init_host_context,
+            "projectId": project_id,
+            "tasks": tasks,
+            "mockMode": mock_mode,
+            "mockDelayMs": mock_delay_ms,
+        }
+    ).replace("</", "<\\/")
+
+    template = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MCP Apps Plan Board Host Harness</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+  #app-frame { width: 100%; height: 100vh; border: 0; display: block; }
+</style>
+<script>
+(function () {
+  const cfg = __CONFIG_JSON__;
+  const PAGE_CAP = 60;
+  const GET_CAP = 20;
+  const ACTIVE_STATUSES = new Set(["idea", "to_do", "in_progress", "waiting"]);
+  const WAITING_KINDS = ["disproved", "condition", "person", "outside"];
+
+  function bandFor(p) {
+    if (p <= 100) return "critical";
+    if (p <= 200) return "high";
+    if (p <= 300) return "medium";
+    if (p <= 400) return "low";
+    return "later";
+  }
+
+  function truncateTitle(t) {
+    if (t.length <= 100) return t;
+    return t.slice(0, 100).trimEnd() + "\\u2026";
+  }
+
+  function taskSummary(c) {
+    const row = {
+      id: c.id,
+      title: truncateTitle(c.title || ""),
+      name: c.name || c.id,
+      status: c.status,
+      priority: c.priority,
+      band: bandFor(c.priority),
+      deps: Array.isArray(c.deps) ? c.deps.slice() : [],
+      has_reprioritize_proposal: false,
+      has_status_proposal: false,
+      has_title_proposal: false
+    };
+    if (c.waiting_on && c.waiting_on.kind) row.waiting_on = c.waiting_on.kind;
+    if (c.feature) row.feature = c.feature;
+    return row;
+  }
+
+  function computeExcerpt(c, qLower) {
+    const fields = [c.title || "", c.description || ""].concat(Array.isArray(c.acceptance) ? c.acceptance : []);
+    for (let i = 0; i < fields.length; i += 1) {
+      const text = String(fields[i] || "");
+      const idx = text.toLowerCase().indexOf(qLower);
+      if (idx !== -1) {
+        const start = Math.max(0, idx - 31);
+        return text.slice(start, start + 140);
+      }
+    }
+    return null;
+  }
+
+  function computeStatusPage(tasks, projectId, args) {
+    const q = (args && typeof args.query === "string") ? args.query.trim() : "";
+    const qLower = q.toLowerCase();
+    const feat = (args && typeof args.feature === "string" && args.feature) ? args.feature : null;
+    const statusFilter = (args && typeof args.status === "string" && args.status) ? args.status : null;
+    const cursor = (args && typeof args.cursor === "string" && args.cursor) ? args.cursor : null;
+    const offset = cursor ? parseInt(cursor.split(".")[0], 10) || 0 : 0;
+
+    const taskById = new Map();
+    tasks.forEach((t) => taskById.set(t.id, t));
+
+    const counts = {
+      idea: 0, to_do: 0, in_progress: 0, waiting: 0, done: 0, retired: 0,
+      total: tasks.length,
+      waiting_on: { disproved: 0, condition: 0, person: 0, outside: 0, total: 0 }
+    };
+    let activeTotal = 0;
+    tasks.forEach((t) => {
+      if (t.status in counts) counts[t.status] += 1;
+      if (ACTIVE_STATUSES.has(t.status)) {
+        activeTotal += 1;
+        if (t.waiting_on && WAITING_KINDS.indexOf(t.waiting_on.kind) !== -1) {
+          counts.waiting_on[t.waiting_on.kind] += 1;
+          counts.waiting_on.total += 1;
+        }
+      }
+    });
+
+    let nextTask = null;
+    tasks.forEach((t) => {
+      if (t.status !== "to_do" || t.waiting_on) return;
+      const depsOk = (t.deps || []).every((d) => {
+        const dt = taskById.get(d);
+        return dt && dt.status === "done";
+      });
+      if (!depsOk) return;
+      if (!nextTask || t.priority < nextTask.priority) nextTask = t;
+    });
+
+    const matches = [];
+    tasks.forEach((t) => {
+      if (statusFilter ? t.status !== statusFilter : !ACTIVE_STATUSES.has(t.status)) return;
+      if (feat && t.feature !== feat) return;
+      let excerpt = null;
+      if (qLower) {
+        excerpt = computeExcerpt(t, qLower);
+        if (excerpt === null) return;
+      }
+      matches.push({ task: t, excerpt });
+    });
+    matches.sort((a, b) => a.task.priority - b.task.priority);
+
+    const totalMatches = matches.length;
+    const end = Math.min(totalMatches, offset + PAGE_CAP);
+    const slice = matches.slice(offset, end);
+    const rows = slice.map(({ task, excerpt }) => {
+      const row = taskSummary(task);
+      if (excerpt !== null) row.excerpt = excerpt;
+      return row;
+    });
+    const activeShown = slice.filter(({ task }) => ACTIVE_STATUSES.has(task.status)).length;
+    let nextPage = null;
+    if (end < totalMatches) {
+      nextPage = { cursor: end + ".mock" };
+      if (q) nextPage.query = q;
+      if (feat) nextPage.feature = feat;
+      if (statusFilter) nextPage.status = statusFilter;
+    }
+
+    const finished = tasks
+      .filter((t) => t.status === "done" || t.status === "retired")
+      .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")))
+      .slice(0, 8)
+      .map(taskSummary);
+
+    return {
+      project_id: projectId,
+      counts,
+      next: nextTask ? nextTask.id : null,
+      active_total: activeTotal,
+      omitted_active: activeTotal - activeShown,
+      match_count: totalMatches,
+      tasks: rows,
+      recent_done: finished,
+      note: nextPage ? "More matches are not shown. Call plan_status with next_page." : "",
+      next_page: nextPage
+    };
+  }
+
+  function computePlanGet(tasks, args) {
+    const ids = Array.isArray(args && args.ids) ? args.ids : [];
+    const fields = Array.isArray(args && args.fields) ? args.fields : [];
+    if (!ids.length) return { errorText: "ids must name at least one task" };
+    const distinct = [];
+    ids.forEach((id) => { if (distinct.indexOf(id) === -1) distinct.push(id); });
+    if (distinct.length > GET_CAP) {
+      return { errorText: "ids names " + distinct.length + " distinct tasks, over the cap of " + GET_CAP };
+    }
+    const taskById = new Map();
+    tasks.forEach((t) => taskById.set(t.id, t));
+    const records = [];
+    const unknown = [];
+    distinct.forEach((id) => {
+      const t = taskById.get(id);
+      if (t) records.push(JSON.parse(JSON.stringify(t)));
+      else unknown.push(id);
+    });
+    return { payload: { records, returned: records.length, unknown, fields } };
+  }
+
+  window.__harness = {
+    messages: [],
+    initializedSent: false,
+    initializedAck: false,
+    pingReplies: [],
+    toolCalls: [],
+    invokedOps: [],
+    planStatusCalls: [],
+    planGetCalls: [],
+    inFlight: 0,
+    maxInFlight: 0,
+    mockDelayMs: cfg.mockDelayMs || 0,
+    mockMode: cfg.mockMode || "direct",
+    initHostContext: cfg.initHostContext,
+    tasks: cfg.tasks,
+    projectId: cfg.projectId
+  };
+
+  function runOp(opName, opArgs) {
+    window.__harness.invokedOps.push(opName);
+    if (opName === "plan_status") {
+      window.__harness.planStatusCalls.push(opArgs || {});
+      return { payload: computeStatusPage(window.__harness.tasks, window.__harness.projectId, opArgs || {}) };
+    }
+    if (opName === "plan_get") {
+      window.__harness.planGetCalls.push(opArgs || {});
+      return computePlanGet(window.__harness.tasks, opArgs || {});
+    }
+    return { rpcError: { code: -32602, message: "Unknown operation '" + opName + "'." } };
+  }
+
+  window.addEventListener("message", function (event) {
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+    window.__harness.messages.push(msg);
+    const frame = document.getElementById("app-frame");
+    const frameWin = frame && frame.contentWindow;
+    if (!frameWin) return;
+
+    if (msg.method === "ui/initialize" && msg.id !== undefined) {
+      window.__harness.initializedSent = true;
+      frameWin.postMessage({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          protocolVersion: "2026-01-26",
+          hostInfo: { name: "MagistrHarness", version: "1.0.0" },
+          hostCapabilities: {},
+          hostContext: window.__harness.initHostContext
+        }
+      }, "*");
+      return;
+    }
+
+    if (msg.method === "ui/notifications/initialized") {
+      window.__harness.initializedAck = true;
+      return;
+    }
+
+    if (msg.id !== undefined && !msg.method) {
+      window.__harness.pingReplies.push(msg);
+      return;
+    }
+
+    if (msg.method === "tools/call" && msg.id !== undefined) {
+      window.__harness.toolCalls.push(msg);
+      window.__harness.inFlight += 1;
+      if (window.__harness.inFlight > window.__harness.maxInFlight) {
+        window.__harness.maxInFlight = window.__harness.inFlight;
+      }
+      const delay = window.__harness.mockDelayMs || 0;
+      const mode = window.__harness.mockMode;
+      setTimeout(function () {
+        window.__harness.inFlight -= 1;
+        let result = null;
+        let rpcError = null;
+        const name = msg.params && msg.params.name;
+        const args = (msg.params && msg.params.arguments) || {};
+
+        if (mode === "query_error_no_fallback" && name === "plan_get") {
+          window.__harness.invokedOps.push(name);
+          result = {
+            isError: true,
+            content: [{ type: "text", text: JSON.stringify({ ok: false, error_kind: "invalid_args", message: "Task record could not be loaded." }) }]
+          };
+        } else if (mode === "unified_fallback" && (name === "plan_status" || name === "plan_get")) {
+          rpcError = { code: -32602, message: "Use execute to call discovered operations." };
+        } else if (mode === "execute_fallback" && name === "plan_get") {
+          rpcError = { code: -32602, message: "Use execute to call discovered operations." };
+        } else if (name === "execute") {
+          if (mode === "direct") {
+            rpcError = { code: -32602, message: "unknown tool 'execute'; expected a plan_* name" };
+          } else {
+            const src = typeof args.source === "string" ? args.source : "";
+            const m = /magistr\\.call\\(\\s*['"]([a-zA-Z0-9_]+)['"]\\s*,\\s*(\\{[\\s\\S]*\\})\\s*\\)/.exec(src);
+            if (!m) {
+              result = { isError: true, content: [{ type: "text", text: "Invalid execute call." }] };
+            } else {
+              const opName = m[1];
+              const opArgs = JSON.parse(m[2]);
+              const out = runOp(opName, opArgs);
+              if (out.rpcError) {
+                rpcError = out.rpcError;
+              } else if (out.errorText) {
+                result = {
+                  isError: true,
+                  content: [{ type: "text", text: JSON.stringify({ ok: false, failure: { operation: opName, code: "operation_failed", message: out.errorText } }) }]
+                };
+              } else {
+                result = {
+                  structuredContent: {
+                    ok: true,
+                    receipts: [{ operation: opName, arguments: opArgs, result: out.payload, failed: false }],
+                    value: out.payload
+                  }
+                };
+              }
+            }
+          }
+        } else if (name === "plan_status" || name === "plan_get") {
+          const out = runOp(name, args);
+          if (out.rpcError) rpcError = out.rpcError;
+          else if (out.errorText) result = { isError: true, content: [{ type: "text", text: out.errorText }] };
+          else result = { structuredContent: out.payload };
+        } else {
+          window.__harness.invokedOps.push(name);
+          rpcError = { code: -32602, message: "unknown tool '" + name + "'" };
+        }
+
+        if (rpcError) {
+          frameWin.postMessage({ jsonrpc: "2.0", id: msg.id, error: rpcError }, "*");
+        } else {
+          frameWin.postMessage({ jsonrpc: "2.0", id: msg.id, result }, "*");
+        }
+      }, delay);
+    }
+  });
+
+  window.__sendToView = function (payload) {
+    document.getElementById("app-frame").contentWindow.postMessage(payload, "*");
+  };
+})();
+</script>
+</head>
+<body>
+<iframe id="app-frame" style="width:100%;height:100vh;border:0;display:block;" srcdoc="__SRCDOC__"></iframe>
+</body>
+</html>"""
+    return template.replace("__CONFIG_JSON__", harness_config).replace("__SRCDOC__", escaped_srcdoc)
+
+
+def assert_plan_board_bounds(frame, viewport_width: int, label: str) -> None:
+    metrics = frame.evaluate(
+        """(vw) => {
+          const doc = document.documentElement;
+          const visible = (el) => {
+            if (!el || el.closest("[hidden]")) return false;
+            const st = getComputedStyle(el);
+            return st.display !== "none" && st.visibility !== "hidden";
+          };
+          const items = Array.from(document.querySelectorAll("button, [role='option'], input, select"))
+            .filter(visible)
+            .map((el) => {
+              const r = el.getBoundingClientRect();
+              return {
+                tag: el.tagName,
+                text: (el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 48),
+                x: r.x,
+                y: r.y,
+                docY: r.y + window.scrollY,
+                width: r.width,
+                height: r.height
+              };
+            });
+          return {
+            scrollWidth: Math.ceil(doc.scrollWidth),
+            clientWidth: Math.ceil(doc.clientWidth),
+            items
+          };
+        }""",
+        viewport_width,
+    )
+    assert metrics["scrollWidth"] <= metrics["clientWidth"], (
+        f"{label}: horizontal overflow at {viewport_width}px: "
+        f"scrollWidth={metrics['scrollWidth']} > clientWidth={metrics['clientWidth']}"
+    )
+    boxes = metrics["items"]
+    assert boxes, f"{label}: expected visible interactive elements"
+    for item in boxes:
+        assert item["width"] > 0 and item["height"] > 0, f"{label}: zero-sized element: {item}"
+        assert item["x"] >= -0.5, f"{label}: element starts off left edge: {item}"
+        assert item["x"] + item["width"] <= viewport_width + 0.5, (
+            f"{label}: element overflows right edge ({viewport_width}px): {item}"
+        )
+        assert item["docY"] >= -0.5, f"{label}: element clipped above document top: {item}"
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1 :]:
+            overlap_x = min(a["x"] + a["width"], b["x"] + b["width"]) - max(a["x"], b["x"])
+            overlap_y = min(a["y"] + a["height"], b["y"] + b["height"]) - max(a["y"], b["y"])
+            assert not (overlap_x > 1.0 and overlap_y > 1.0), (
+                f"{label}: overlapping controls at {viewport_width}px: {a} vs {b}"
+            )
+
+
+def assert_frame_sandbox_and_readonly(page, frame) -> None:
+    invoked = page.evaluate("() => window.__harness.invokedOps || []")
+    for op in invoked:
+        assert op not in FORBIDDEN_PLAN_MUTATING_OPS, f"Mutating/export operation called by read-only view: {op}"
+        assert op in {"plan_status", "plan_get"}, f"Unexpected operation called by plan-board view: {op}"
+    get_calls = page.evaluate("() => window.__harness.planGetCalls || []")
+    for call in get_calls:
+        ids = call.get("ids") or []
+        assert 1 <= len(ids) <= 20, f"plan_get batch exceeded 20-ID limit or was empty: {call}"
+    frame_violations = frame.evaluate("() => window.__sandboxViolations || []")
+    assert not frame_violations, f"Runtime sandbox violations detected: {frame_violations}"
+    frame_storage = frame.evaluate(
+        """() => {
+          let ls = 0, ss = 0, ck = "";
+          try { ls = window.localStorage.length; } catch (_) {}
+          try { ss = window.sessionStorage.length; } catch (_) {}
+          try { ck = document.cookie; } catch (_) {}
+          return { ls, ss, ck };
+        }"""
+    )
+    assert frame_storage == {"ls": 0, "ss": 0, "ck": ""}, frame_storage
+
+
+def run_plan_board_checks(capture_dir: Path | None, write_receipt: bool = True) -> dict:
+    view_bytes = PLAN_BOARD_HTML_PATH.read_bytes()
+    view_html = view_bytes.decode("utf-8")
+    verify_static_sandbox(view_html, view_bytes, label="plan-board.html")
+
+    tasks = build_plan_board_tasks()
+    scale_tasks = build_500_task_fixtures()
+    network_requests: list[str] = []
+    page_errors: list[str] = []
+    checks: dict[str, bool] = {
+        "static_sandbox": True,
+        "zero_network_and_storage": False,
+        "read_only_native_view": False,
+        "plan_board_handshake_and_grouping": False,
+        "plan_board_open_task_details": False,
+        "dual_surface_execute_fallback": False,
+        "plan_board_500_task_paging_and_responsiveness": False,
+        "plan_board_phrase_search": False,
+        "plan_board_ready_search_combination": False,
+        "plan_board_refresh_clears_stale_fields": False,
+        "plan_board_theme_keyboard_and_narrow": False,
+    }
+    viewports: dict[str, dict[str, int]] = {}
+    images: dict[str, str] = {}
+    if capture_dir is not None:
+        capture_dir.mkdir(parents=True, exist_ok=True)
+
+    def capture_desktop_pair(page, frame, light_name: str, dark_name: str, label: str) -> None:
+        for filename, theme in ((light_name, "light"), (dark_name, "dark")):
+            page.set_viewport_size({"width": 1280, "height": 820})
+            frame.evaluate("() => window.scrollTo(0, 0)")
+            set_theme_and_settle(page, frame, theme)
+            assert_plan_board_bounds(frame, 1280, f"{label} ({theme} 1280x820)")
+            capture_h = int(
+                frame.evaluate(
+                    """() => {
+                      const docH = Math.ceil(document.documentElement.scrollHeight);
+                      const drawer = document.getElementById("task-drawer");
+                      if (!drawer || drawer.hidden) return Math.max(820, docH);
+                      const rect = drawer.getBoundingClientRect();
+                      const drawerFullH = Math.ceil(rect.top + drawer.scrollHeight + 24);
+                      return Math.max(820, docH, drawerFullH);
+                    }"""
+                )
+            )
+            if capture_h != 820:
+                page.set_viewport_size({"width": 1280, "height": capture_h})
+                frame.evaluate("() => window.scrollTo(0, 0)")
+                set_theme_and_settle(page, frame, theme)
+            assert frame.evaluate(
+                "() => document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+            ), f"{label} ({theme} 1280x{capture_h}): horizontal overflow"
+            assert frame.evaluate(
+                "() => document.documentElement.scrollHeight <= document.documentElement.clientHeight + 2"
+            ), f"{label} ({theme} 1280x{capture_h}): vertical clipping"
+            drawer_overflow = frame.evaluate(
+                """() => {
+                  const drawer = document.getElementById("task-drawer");
+                  if (!drawer || drawer.hidden) return null;
+                  return { scrollHeight: drawer.scrollHeight, clientHeight: drawer.clientHeight };
+                }"""
+            )
+            if drawer_overflow is not None:
+                assert drawer_overflow["scrollHeight"] <= drawer_overflow["clientHeight"] + 2, (
+                    f"{label} ({theme} 1280x{capture_h}): drawer content clipped inside scroll: {drawer_overflow}"
+                )
+            assert_plan_board_bounds(frame, 1280, f"{label} ({theme} 1280x{capture_h})")
+            viewports[filename] = {"width": 1280, "height": capture_h}
+            if capture_dir is not None:
+                out_path = capture_dir / filename
+                page.screenshot(path=str(out_path), full_page=False)
+                png_bytes = out_path.read_bytes()
+                png_w, png_h = png_dimensions(png_bytes)
+                assert (png_w, png_h) == (1280, capture_h), (png_w, png_h, capture_h)
+                images[filename] = sha256_bytes(png_bytes)
+        page.set_viewport_size({"width": 1280, "height": 820})
+
+    with sync_playwright() as p:
+        browser, renderer = launch_browser(p)
+        renderer_version = browser.version
+        context = browser.new_context(viewport={"width": 1280, "height": 820})
+        context.add_init_script(RUNTIME_SANDBOX_SPY)
+
+        def handle_route(route):
+            url = route.request.url
+            if re.match(r"^(https?|wss?)://", url, re.IGNORECASE):
+                network_requests.append(url)
+                route.abort()
+                return
+            route.continue_()
+
+        # ── 1 & 2. Handshake, feature grouping, Next ready spotlight, waiting hydration, status pills ──
+        page = context.new_page()
+        page.set_viewport_size({"width": 1280, "height": 820})
+        page.route("**/*", handle_route)
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.set_content(build_plan_board_host_html(view_html, tasks, mock_mode="direct"))
+
+        page.wait_for_function(
+            "() => window.__harness && window.__harness.initializedSent && window.__harness.initializedAck"
+        )
+        init_msg = page.evaluate("() => window.__harness.messages.find((m) => m.method === 'ui/initialize')")
+        assert init_msg is not None and init_msg["id"] == 1
+        assert init_msg["params"]["protocolVersion"] == "2026-01-26"
+        assert init_msg["params"]["appInfo"]["name"] == "Magistr"
+
+        page.evaluate("() => window.__sendToView({ jsonrpc: '2.0', id: 9001, method: 'ping', params: {} })")
+        page.wait_for_function("() => window.__harness.pingReplies.some((r) => r.id === 9001)")
+        assert page.evaluate("() => window.__harness.pingReplies.find((r) => r.id === 9001)") == {
+            "jsonrpc": "2.0",
+            "id": 9001,
+            "result": {},
+        }
+
+        app_frame = next(f for f in page.frames if f != page.main_frame)
+        page.wait_for_function("() => window.__harness.toolCalls.length >= 2 && window.__harness.inFlight === 0")
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+
+        assert app_frame.locator("#project-badge").inner_text() == "magistr-5a5bc6"
+        assert app_frame.locator("#count-total").inner_text() == "9"
+        assert app_frame.locator("#count-ready").inner_text() == "3"
+        assert app_frame.locator("#count-in-progress").inner_text() == "1"
+        assert app_frame.locator("#count-waiting").inner_text() == "1"
+        assert app_frame.locator("#count-done").inner_text() == "1"
+        assert app_frame.locator("#count-idea").inner_text() == "1"
+        assert "Session provider" in app_frame.locator("#next-ready-title").inner_text()
+
+        group_headings = app_frame.locator(".feature-name").all_inner_texts()
+        assert group_headings == ["Antigravity", "Platform", "Verification"], group_headings
+
+        board_text = app_frame.locator("#board-groups").inner_text()
+        for expected in (
+            "Plan board",
+            "Next up",
+            "Critical P100",
+            "Waiting on Person: Owner must submit the partner intake form and approve listing copy.",
+            "Blocked by Session provider",
+        ):
+            assert expected in board_text, f"Missing {expected!r} in board: {board_text}"
+
+        # Verify status filter pills send exact status arguments and Active omits status
+        app_frame.locator("[data-status='done']").click()
+        page.wait_for_function("() => window.__harness.inFlight === 0 && window.__harness.planStatusCalls.some((c) => c.status === 'done')")
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.wait_for_function("() => document.getElementById('board-groups').textContent.includes('App view serving')")
+
+        app_frame.locator("[data-status='retired']").click()
+        page.wait_for_function("() => window.__harness.inFlight === 0 && window.__harness.planStatusCalls.some((c) => c.status === 'retired')")
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.wait_for_function("() => document.getElementById('board-groups').textContent.includes('Legacy preview card')")
+
+        app_frame.locator("[data-status='idea']").click()
+        page.wait_for_function("() => window.__harness.inFlight === 0 && window.__harness.planStatusCalls.some((c) => c.status === 'idea')")
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.wait_for_function("() => document.getElementById('board-groups').textContent.includes('Protocol schema guard')")
+
+        calls_before_active = page.evaluate("() => window.__harness.planStatusCalls.length")
+        app_frame.locator("[data-status='active']").click()
+        page.wait_for_function(
+            "(n) => window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length > n",
+            arg=calls_before_active,
+        )
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.wait_for_function("() => document.querySelectorAll('.task-card').length === 7")
+        last_active_call = page.evaluate("() => window.__harness.planStatusCalls[window.__harness.planStatusCalls.length - 1]")
+        assert "status" not in last_active_call, f"Active filter must omit status: {last_active_call}"
+        checks["plan_board_handshake_and_grouping"] = True
+
+        # Capture closed-drawer board light & dark screenshots at 1280x820
+        app_frame.evaluate("() => { if (document.activeElement) document.activeElement.blur(); }")
+        capture_desktop_pair(page, app_frame, "plan-board-light.png", "plan-board-dark.png", "plan-board closed")
+        set_theme_and_settle(page, app_frame, "light")
+
+        # ── 3. Task detail drawer, clickable dependencies, waiting callout, linked decisions ──
+        app_frame.locator("[data-task-id='agy-plan-board']").click()
+        page.wait_for_function("() => window.__harness.inFlight === 0")
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.locator("#task-drawer").wait_for(state="visible")
+        app_frame.wait_for_function("() => document.getElementById('task-drawer').textContent.includes('Decision #12')")
+        drawer_text = app_frame.locator("#task-drawer").inner_text()
+        drawer_raw = app_frame.locator("#task-drawer").text_content() or ""
+        for expected in (
+            "Plan board",
+            "Self-contained full-page Plan Board view grouped by feature",
+            "Acceptance criteria",
+            "Opens task drawer with summary, acceptance criteria, deps, and Decision #12",
+            "Dependencies",
+            "App view serving",
+            "Session provider",
+            "Linked decisions",
+            "Decision #12",
+            "Step: plan-board",
+        ):
+            assert expected in drawer_raw, f"Missing {expected!r} in drawer: {drawer_text}"
+
+        # Capture task-open light & dark screenshots at 1280x820
+        app_frame.evaluate("() => { if (document.activeElement) document.activeElement.blur(); }")
+        capture_desktop_pair(
+            page,
+            app_frame,
+            "plan-board-task-open-light.png",
+            "plan-board-task-open-dark.png",
+            "plan-board task open",
+        )
+        set_theme_and_settle(page, app_frame, "light")
+
+        # Click dependency inside drawer -> navigates to dependency task
+        app_frame.locator("#task-drawer .dep-btn", has_text="Session provider").click()
+        page.wait_for_function("() => window.__harness.inFlight === 0")
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.wait_for_function("() => document.getElementById('task-drawer').textContent.includes('Decision #10')")
+        assert app_frame.locator("#drawer-id").inner_text() == "agy-session-provider"
+        assert "Decision #10" in app_frame.locator("#task-drawer").inner_text()
+
+        # Open waiting task -> verify Waiting on callout box
+        app_frame.locator("[data-task-id='published-plugin']").click()
+        page.wait_for_function("() => window.__harness.inFlight === 0")
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.wait_for_function("() => document.getElementById('task-drawer').textContent.includes('Decision #11')")
+        wait_drawer_text = app_frame.locator("#task-drawer").inner_text()
+        assert "Waiting on · Person" in wait_drawer_text, wait_drawer_text
+        assert "Owner must submit the partner intake form and approve listing copy." in wait_drawer_text
+        assert "Decision #11" in wait_drawer_text
+        app_frame.locator("#drawer-close-btn").click()
+        app_frame.locator("#task-drawer").wait_for(state="hidden")
+        checks["plan_board_open_task_details"] = True
+
+        # ── 4. Literal phrase search ("render (v2)") + highlighted excerpt + clear ──
+        app_frame.locator("#search-input").fill("render (v2)")
+        page.wait_for_function(
+            "() => window.__harness.inFlight === 0 && window.__harness.planStatusCalls.some((c) => c.query === 'render (v2)')"
+        )
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.locator("#search-meta").wait_for(state="visible")
+        assert '3 matches for "render (v2)"' in app_frame.locator("#search-meta").inner_text()
+        marks = app_frame.locator("mark.search-hit").all_inner_texts()
+        assert len(marks) >= 3 and all(m.lower() == "render (v2)" for m in marks), marks
+        search_cards = app_frame.locator(".task-card").count()
+        assert search_cards == 3, f"Expected 3 matching cards for literal phrase search, got {search_cards}"
+
+        app_frame.evaluate("() => { if (document.activeElement) document.activeElement.blur(); }")
+        capture_desktop_pair(
+            page,
+            app_frame,
+            "plan-board-search-light.png",
+            "plan-board-search-dark.png",
+            "plan-board search",
+        )
+        set_theme_and_settle(page, app_frame, "light")
+
+        # Combining Ready filter pill + literal phrase search hides in-progress/blocked matches
+        app_frame.locator("[data-status='ready']").click()
+        page.wait_for_function("() => window.__harness.inFlight === 0")
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.wait_for_function("() => document.querySelectorAll('.task-card').length === 2")
+        assert '2 ready of 3 matches for "render (v2)"' in app_frame.locator("#search-meta").inner_text()
+        assert app_frame.locator("[data-task-id='agy-plan-board']").count() == 0
+        assert app_frame.locator("[data-task-id='workspace-routing-split']").is_visible()
+        assert app_frame.locator("[data-task-id='verify-plan-view']").is_visible()
+        checks["plan_board_ready_search_combination"] = True
+
+        app_frame.locator("[data-status='active']").click()
+        page.wait_for_function("() => window.__harness.inFlight === 0")
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.locator("#search-clear").click()
+        app_frame.locator("#search-meta").wait_for(state="hidden")
+        assert app_frame.locator(".task-card").count() == 7
+        checks["plan_board_phrase_search"] = True
+
+        # ── 5. Theme switching, keyboard navigation, and narrow 360x760 layout bounds ──
+        set_theme_and_settle(page, app_frame, "dark")
+        dark_styles = app_frame.evaluate(
+            """() => ({
+              theme: document.documentElement.getAttribute("data-theme"),
+              bg: getComputedStyle(document.body).backgroundColor,
+              fg: getComputedStyle(document.body).color
+            })"""
+        )
+        assert dark_styles == {"theme": "dark", "bg": "rgb(19, 20, 25)", "fg": "rgb(245, 243, 238)"}, dark_styles
+
+        set_theme_and_settle(page, app_frame, "light")
+        light_styles = app_frame.evaluate(
+            """() => ({
+              theme: document.documentElement.getAttribute("data-theme"),
+              bg: getComputedStyle(document.body).backgroundColor,
+              fg: getComputedStyle(document.body).color
+            })"""
+        )
+        assert light_styles == {"theme": "light", "bg": "rgb(252, 250, 245)", "fg": "rgb(41, 39, 46)"}, light_styles
+
+        # Keyboard: / focuses search, Escape blurs, ArrowDown moves card focus, Enter opens drawer, Escape closes, r reloads
+        app_frame.locator("#refresh-btn").focus()
+        page.keyboard.press("/")
+        assert app_frame.evaluate("() => document.activeElement && document.activeElement.id === 'search-input'")
+        page.keyboard.press("Escape")
+
+        app_frame.locator(".task-card").first.focus()
+        first_id = app_frame.evaluate("() => document.activeElement && document.activeElement.getAttribute('data-task-id')")
+        page.keyboard.press("ArrowDown")
+        second_id = app_frame.evaluate("() => document.activeElement && document.activeElement.getAttribute('data-task-id')")
+        assert second_id and second_id != first_id, (first_id, second_id)
+        page.keyboard.press("Enter")
+        app_frame.locator("#task-drawer").wait_for(state="visible")
+        assert app_frame.locator("#drawer-id").inner_text() == second_id
+
+        # Check narrow 360x760 with drawer open AND closed
+        page.set_viewport_size({"width": 360, "height": 760})
+        app_frame.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert_plan_board_bounds(app_frame, 360, "plan-board narrow 360x760 (drawer open)")
+
+        page.keyboard.press("Escape")
+        app_frame.locator("#task-drawer").wait_for(state="hidden")
+        app_frame.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert_plan_board_bounds(app_frame, 360, "plan-board narrow 360x760 (drawer closed)")
+
+        page.set_viewport_size({"width": 1280, "height": 820})
+        calls_before_r = page.evaluate("() => window.__harness.planStatusCalls.length")
+        page.keyboard.press("r")
+        page.wait_for_function(
+            "(n) => window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length > n",
+            arg=calls_before_r,
+        )
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        checks["plan_board_theme_keyboard_and_narrow"] = True
+
+        # Refresh mutation check: clear waiting_on and feature on open drawer task -> verify stale fields clear & drawer re-fetches
+        app_frame.locator("[data-task-id='published-plugin']").click()
+        page.wait_for_function("() => window.__harness.inFlight === 0")
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.wait_for_function("() => document.getElementById('task-drawer').textContent.includes('Waiting on')")
+        assert "Antigravity" in app_frame.locator("#drawer-badges").inner_text()
+
+        page.evaluate(
+            """() => {
+              const t = window.__harness.tasks.find((x) => x.id === 'published-plugin');
+              t.status = 'to_do';
+              delete t.waiting_on;
+              delete t.feature;
+              t.description = 'Owner approved copy; waiting cleared.';
+            }"""
+        )
+        status_before = page.evaluate("() => window.__harness.planStatusCalls.length")
+        get_before = page.evaluate("() => window.__harness.planGetCalls.length")
+        app_frame.locator("#refresh-btn").click()
+        page.wait_for_function(
+            "([sb, gb]) => window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length > sb && window.__harness.planGetCalls.length > gb",
+            arg=[status_before, get_before],
+        )
+        app_frame.locator("#loading-dot").wait_for(state="hidden")
+        app_frame.wait_for_function(
+            "() => document.getElementById('task-drawer').textContent.includes('Owner approved copy; waiting cleared.')"
+        )
+        refreshed_drawer = app_frame.locator("#task-drawer").inner_text()
+        assert "Waiting on" not in refreshed_drawer, refreshed_drawer
+        assert "Unassigned" in app_frame.locator("#drawer-badges").inner_text()
+        assert "Antigravity" not in app_frame.locator("#drawer-badges").inner_text()
+        unassigned_group = app_frame.locator(".feature-group", has=app_frame.locator(".feature-name", has_text="Unassigned"))
+        assert "Published plugin" in unassigned_group.inner_text()
+        assert "Waiting on" not in unassigned_group.inner_text()
+        antigravity_group = app_frame.locator(".feature-group", has=app_frame.locator(".feature-name", has_text="Antigravity"))
+        assert "Published plugin" not in antigravity_group.inner_text()
+        checks["plan_board_refresh_clears_stale_fields"] = True
+
+        assert_frame_sandbox_and_readonly(page, app_frame)
+        page.close()
+
+        # ── 6. Dual-surface execute fallback AND ensuring real query errors are never masked ──
+        p_fb = context.new_page()
+        p_fb.route("**/*", handle_route)
+        p_fb.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_fb.set_content(build_plan_board_host_html(view_html, tasks, mock_mode="unified_fallback"))
+        p_fb.wait_for_function("() => window.__harness.initializedAck && window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length >= 1")
+        f_fb = next(f for f in p_fb.frames if f != p_fb.main_frame)
+        f_fb.locator("#loading-dot").wait_for(state="hidden")
+        assert not f_fb.locator("#notice-banner").is_visible()
+        assert f_fb.locator(".task-card").count() == 7
+
+        # Click task so plan_get also exercises execute fallback cleanly
+        f_fb.locator("[data-task-id='agy-plan-board']").click()
+        p_fb.wait_for_function("() => window.__harness.inFlight === 0 && window.__harness.planGetCalls.length >= 2")
+        f_fb.locator("#loading-dot").wait_for(state="hidden")
+        f_fb.locator("#task-drawer").wait_for(state="visible")
+        f_fb.wait_for_function("() => document.getElementById('task-drawer').textContent.includes('Decision #12')")
+        assert "Decision #12" in f_fb.locator("#task-drawer").inner_text()
+        fb_tool_names = p_fb.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
+        assert "execute" in fb_tool_names, fb_tool_names
+        assert_frame_sandbox_and_readonly(p_fb, f_fb)
+        p_fb.close()
+
+        # Exact unified_mcp::Service split: direct plan_status succeeds, plan_get returns "Use execute to call discovered operations."
+        p_split = context.new_page()
+        p_split.route("**/*", handle_route)
+        p_split.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_split.set_content(build_plan_board_host_html(view_html, tasks, mock_mode="execute_fallback"))
+        p_split.wait_for_function("() => window.__harness.initializedAck && window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length >= 1")
+        f_split = next(f for f in p_split.frames if f != p_split.main_frame)
+        f_split.locator("#loading-dot").wait_for(state="hidden")
+        assert not f_split.locator("#notice-banner").is_visible()
+        assert "Owner must submit the partner intake form" in f_split.locator("#board-groups").inner_text()
+        f_split.locator("[data-task-id='agy-plan-board']").click()
+        p_split.wait_for_function("() => window.__harness.inFlight === 0 && window.__harness.planGetCalls.length >= 2")
+        f_split.locator("#loading-dot").wait_for(state="hidden")
+        f_split.wait_for_function("() => document.getElementById('task-drawer').textContent.includes('Decision #12')")
+        assert not f_split.locator("#notice-banner").is_visible()
+        split_tool_names = p_split.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
+        assert split_tool_names[0] == "plan_status" and "execute" in split_tool_names, split_tool_names
+        assert_frame_sandbox_and_readonly(p_split, f_split)
+        p_split.close()
+
+        # Real query error must NOT trigger execute fallback or get masked
+        p_err = context.new_page()
+        p_err.route("**/*", handle_route)
+        p_err.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_err.set_content(build_plan_board_host_html(view_html, tasks, mock_mode="query_error_no_fallback"))
+        p_err.wait_for_function("() => window.__harness.initializedAck && window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length >= 1")
+        f_err = next(f for f in p_err.frames if f != p_err.main_frame)
+        f_err.locator("#loading-dot").wait_for(state="hidden")
+        f_err.locator("[data-task-id='agy-plan-board']").click()
+        f_err.locator("#notice-banner").wait_for(state="visible")
+        assert "Task record could not be loaded" in f_err.locator("#notice-message").inner_text()
+        err_tool_names = p_err.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
+        assert "execute" not in err_tool_names, f"Real query error was masked by execute fallback: {err_tool_names}"
+        assert_frame_sandbox_and_readonly(p_err, f_err)
+        p_err.close()
+        checks["dual_surface_execute_fallback"] = True
+
+        # ── 7. 500-task paging (9 pages x 60), batched plan_get <= 20, maxInFlight <= 4, search responsiveness ──
+        p_scale = context.new_page()
+        p_scale.set_viewport_size({"width": 1280, "height": 820})
+        p_scale.route("**/*", handle_route)
+        p_scale.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_scale.set_content(
+            build_plan_board_host_html(view_html, scale_tasks, mock_mode="direct", mock_delay_ms=120)
+        )
+        f_scale = next(f for f in p_scale.frames if f != p_scale.main_frame)
+        f_scale.locator("#search-input").wait_for(state="visible")
+        f_scale.locator("#search-input").focus()
+        p_scale.wait_for_function("() => window.__harness && window.__harness.inFlight > 0")
+
+        # Type into search input while background paging is actively in flight and measure responsiveness
+        t0 = time.perf_counter()
+        f_scale.locator("#search-input").press("p")
+        first_key_ms = (time.perf_counter() - t0) * 1000.0
+        assert f_scale.locator("#search-input").input_value() == "p"
+        assert first_key_ms < 100.0, f"Keystroke lag during paging: {first_key_ms:.1f}ms"
+
+        f_scale.locator("#search-input").type("robe-fast", delay=0)
+        typed_val = f_scale.locator("#search-input").input_value()
+        assert typed_val == "probe-fast", f"Dropped keystrokes during 500-task paging: {typed_val!r}"
+        assert p_scale.evaluate("() => window.__harness.inFlight > 0"), "Expected paging still in flight during responsiveness check"
+
+        # Clear search and wait for all 9 pages + waiting task batches to finish loading
+        f_scale.locator("#search-clear").click()
+        p_scale.wait_for_function(
+            "() => window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length >= 9"
+        )
+        f_scale.locator("#loading-dot").wait_for(state="hidden")
+        f_scale.wait_for_function("() => document.querySelectorAll('.task-card').length === 500")
+
+        scale_stats = p_scale.evaluate(
+            """() => ({
+              maxInFlight: window.__harness.maxInFlight,
+              statusCount: window.__harness.planStatusCalls.length,
+              getCalls: window.__harness.planGetCalls.map((c) => (c.ids || []).length)
+            })"""
+        )
+        assert scale_stats["maxInFlight"] <= 4, scale_stats
+        assert scale_stats["statusCount"] >= 9, scale_stats
+        assert len(scale_stats["getCalls"]) >= 2, f"Expected multiple <=20 waiting batches: {scale_stats}"
+        assert all(1 <= n <= 20 for n in scale_stats["getCalls"]), scale_stats
+        checks["plan_board_500_task_paging_and_responsiveness"] = True
+
+        assert_frame_sandbox_and_readonly(p_scale, f_scale)
+        p_scale.close()
+
+        assert not network_requests, f"External network requests detected: {network_requests}"
+        assert not page_errors, f"Uncaught page errors detected: {page_errors}"
+        checks["zero_network_and_storage"] = True
+        checks["read_only_native_view"] = True
+
+        browser.close()
+
+    receipt = {
+        "schema": 1,
+        "suite": "plan-board",
+        "renderer": renderer,
+        "renderer_version": renderer_version,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "uri": "ui://magistr/plan-board.html",
+        "html_sha256": sha256_bytes(view_bytes),
+        "html_bytes": len(view_bytes),
+        "viewports": viewports,
+        "images": images,
+        "checks": checks,
+        "passed": all(checks.values()),
+    }
+    if capture_dir is not None and write_receipt:
+        (capture_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return receipt
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -2269,7 +3482,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--suite",
-        choices=["overview", "inline-cards", "all"],
+        choices=["overview", "inline-cards", "plan-board", "all"],
         default="all",
         help="Which MCP App view verification suite to run (default: all)",
     )
@@ -2294,14 +3507,23 @@ def main() -> int:
         )
         return 0
 
+    if args.suite == "plan-board":
+        receipt = run_plan_board_checks(args.capture_dir, write_receipt=True)
+        print(
+            f"PASS: MCP App plan board verified ({receipt['renderer']} {receipt['renderer_version']}, "
+            f"plan-board.html {receipt['html_bytes']} bytes, {len(receipt['checks'])} checks)"
+        )
+        return 0
+
     overview_receipt = run_overview_checks(args.capture_dir, write_receipt=False)
     inline_receipt = run_inline_cards_checks(args.capture_dir, write_receipt=False)
+    plan_board_receipt = run_plan_board_checks(args.capture_dir, write_receipt=False)
     if args.capture_dir is not None:
         combined = {
             "schema": 1,
             "suite": "all",
-            "renderer": inline_receipt["renderer"],
-            "renderer_version": inline_receipt["renderer_version"],
+            "renderer": plan_board_receipt["renderer"],
+            "renderer_version": plan_board_receipt["renderer_version"],
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "overview": {
                 "html_sha256": overview_receipt["html_sha256"],
@@ -2312,21 +3534,45 @@ def main() -> int:
                 "views": inline_receipt["views"],
                 "checks": inline_receipt["checks"],
             },
-            "viewports": {**overview_receipt["viewports"], **inline_receipt["viewports"]},
-            "images": {**overview_receipt["images"], **inline_receipt["images"]},
+            "plan_board": {
+                "html_sha256": plan_board_receipt["html_sha256"],
+                "html_bytes": plan_board_receipt["html_bytes"],
+                "checks": plan_board_receipt["checks"],
+            },
+            "viewports": {
+                **overview_receipt["viewports"],
+                **inline_receipt["viewports"],
+                **plan_board_receipt["viewports"],
+            },
+            "images": {
+                **overview_receipt["images"],
+                **inline_receipt["images"],
+                **plan_board_receipt["images"],
+            },
             "checks": {
                 **{f"overview.{k}": v for k, v in overview_receipt["checks"].items()},
                 **{f"inline_cards.{k}": v for k, v in inline_receipt["checks"].items()},
+                **{f"plan_board.{k}": v for k, v in plan_board_receipt["checks"].items()},
             },
-            "passed": overview_receipt["passed"] and inline_receipt["passed"],
+            "passed": (
+                overview_receipt["passed"]
+                and inline_receipt["passed"]
+                and plan_board_receipt["passed"]
+            ),
         }
         (args.capture_dir / "receipt.json").write_text(json.dumps(combined, indent=2) + "\n", encoding="utf-8")
-    total_checks = len(overview_receipt["checks"]) + len(inline_receipt["checks"])
+    total_checks = (
+        len(overview_receipt["checks"])
+        + len(inline_receipt["checks"])
+        + len(plan_board_receipt["checks"])
+    )
     print(
-        f"PASS: MCP App overview and inline cards verified ({inline_receipt['renderer']} {inline_receipt['renderer_version']}, "
+        f"PASS: MCP App overview, inline cards, and plan board verified "
+        f"({plan_board_receipt['renderer']} {plan_board_receipt['renderer_version']}, "
         f"overview {overview_receipt['html_bytes']} bytes, "
         f"check-card {inline_receipt['views']['check-card.html']['html_bytes']} bytes, "
         f"step-receipt {inline_receipt['views']['step-receipt.html']['html_bytes']} bytes, "
+        f"plan-board {plan_board_receipt['html_bytes']} bytes, "
         f"{total_checks} checks)"
     )
     return 0

@@ -35,6 +35,7 @@ const MAX_PROGRESS_DESC_CHARS: usize = 280;
 const MAX_PROGRESS_RESULT_CHARS: usize = 240;
 const MAX_PROGRESS_FILES: usize = 8;
 const MAX_ARTIFACT_DESC_CHARS: usize = 160;
+const APP_ENTRYPOINT_TOOLS: &[&str] = &["plan_status"];
 
 /// Owns capability detection, tool metadata decoration, and `ui://` HTML view
 /// resources for MCP Apps hosts.
@@ -55,6 +56,8 @@ impl AppViews {
     pub const CHECK_CARD_URI: &str = "ui://magistr/check-card.html";
     /// Resource URI for the inline finished-step receipt card view.
     pub const STEP_RECEIPT_URI: &str = "ui://magistr/step-receipt.html";
+    /// Resource URI for the full-page Magistr plan board view.
+    pub const PLAN_BOARD_URI: &str = "ui://magistr/plan-board.html";
     /// Tool result `_meta` key carrying the bounded finished-step receipt snapshot.
     pub const STEP_RECEIPT_META_KEY: &str = "magistr/stepReceipt";
     /// Maximum byte size allowed for a stored `CallToolResult`.
@@ -82,8 +85,36 @@ impl AppViews {
         uri.starts_with("ui://")
     }
 
+    /// Returns `true` when `name` is an MCP App entrypoint tool exposed to
+    /// capable hosts outside the model's direct tool surface.
+    #[must_use]
+    pub fn is_app_entrypoint_tool(name: &str) -> bool {
+        APP_ENTRYPOINT_TOOLS.contains(&name)
+    }
+
+    /// Append app-only entrypoint tools missing from `tools` with
+    /// `_meta.ui.visibility = ["app"]`.
+    pub fn append_app_entrypoint_tools<F>(tools: &mut Vec<Tool>, lookup: F)
+    where
+        F: Fn(&str) -> Option<Tool>,
+    {
+        for &name in APP_ENTRYPOINT_TOOLS {
+            if !tools.iter().any(|t| t.name.as_ref() == name)
+                && let Some(mut tool) = lookup(name)
+            {
+                merge_meta_object(
+                    tool.meta.get_or_insert_with(MetaObject::new),
+                    "ui",
+                    serde_json::json!({ "visibility": ["app"] }),
+                );
+                tools.push(tool);
+            }
+        }
+    }
+
     /// Attach MCP App view metadata to `context`, `magistr_context`,
-    /// `check_step`, and `finish_step`, leaving all other tools untouched.
+    /// `check_step`, `finish_step`, and `plan_status`, leaving all other tools
+    /// untouched.
     pub fn decorate_tools(tools: &mut [Tool]) {
         for tool in tools {
             let binding = match tool.name.as_ref() {
@@ -93,6 +124,10 @@ impl AppViews {
                 )),
                 "check_step" => Some((Self::CHECK_CARD_URI, None)),
                 "finish_step" => Some((Self::STEP_RECEIPT_URI, None)),
+                "plan_status" => Some((
+                    Self::PLAN_BOARD_URI,
+                    Some(serde_json::json!([{ "type": "global", "title": "Magistr Plan" }])),
+                )),
                 _ => None,
             };
             let Some((resource_uri, entrypoints)) = binding else {
@@ -133,6 +168,11 @@ impl AppViews {
                 "Magistr Step Receipt",
                 "Point-in-time finished step receipt with checks, progress, and artifacts.",
             ),
+            ui_resource(
+                Self::PLAN_BOARD_URI,
+                "Magistr Plan Board",
+                "Full-page plan board grouped by feature with readiness, blockers, and task details.",
+            ),
         ]
     }
 
@@ -162,6 +202,7 @@ impl AppViews {
                 Self::STEP_RECEIPT_URI,
                 include_str!("views/step-receipt.html"),
             ),
+            (Self::PLAN_BOARD_URI, include_str!("views/plan-board.html")),
         ]
     }
 

@@ -221,7 +221,16 @@ impl ServerHandler for Service {
         let supports_apps = AppViews::request_supports_mcp_apps(&context);
         let _ = self.forward.outer.set(context.peer);
         self.refresh_catalog().await?;
-        let mut tools = self.catalog.read().await.direct_tools();
+        let mut tools = {
+            let catalog = self.catalog.read().await;
+            let mut tools = catalog.direct_tools();
+            if supports_apps {
+                AppViews::append_app_entrypoint_tools(&mut tools, |name| {
+                    catalog.operation(name).ok().map(|op| op.tool.clone())
+                });
+            }
+            tools
+        };
         if supports_apps {
             AppViews::decorate_tools(&mut tools);
         }
@@ -243,7 +252,10 @@ impl ServerHandler for Service {
                 .await
                 .map(Into::into),
             name => {
-                if !self.catalog.read().await.operation(name)?.direct {
+                let allow_app_entrypoint = AppViews::request_supports_mcp_apps(&context)
+                    && AppViews::is_app_entrypoint_tool(name);
+                let direct = self.catalog.read().await.operation(name)?.direct;
+                if !direct && !allow_app_entrypoint {
                     return Err(ErrorData::invalid_params(
                         "Use execute to call discovered operations.",
                         None,

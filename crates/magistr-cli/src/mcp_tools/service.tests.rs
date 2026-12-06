@@ -72,17 +72,10 @@ fn junit_failures_become_rows_once() {
     );
 }
 
-#[tokio::test]
-async fn magistr_service_gates_context_decoration_and_ui_resources_on_capability() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let root = tmp.path().join("project");
-    std::fs::create_dir_all(&root).expect("project dir");
-    let data_dir = tmp.path().join("data");
-    let config = magistr_core::evidence::writer_config(&root, |_| None).with_data_dir(&data_dir);
-    let service = MagistrService::new(root, &config)
-        .await
-        .expect("magistr service");
-
+async fn assert_magistr_plain_surface(
+    service: &MagistrService,
+    all_ui_uris: &[&str],
+) -> rmcp::model::ListToolsResult {
     let plain_svc = service.clone();
     let (server_io, client_io) = tokio::io::duplex(256 * 1024);
     let plain_handle = tokio::spawn(async move {
@@ -105,17 +98,19 @@ async fn magistr_service_gates_context_decoration_and_ui_resources_on_capability
         .list_tools(None)
         .await
         .expect("plain tools/list");
-    let plain_ctx = plain_tools
-        .tools
-        .iter()
-        .find(|t| t.name == "magistr_context")
-        .expect("plain magistr_context");
-    assert!(
-        plain_ctx.meta.as_ref().is_none_or(|m| {
-            !m.contains_key("ui") && !m.contains_key(AppViews::ANTIGRAVITY_META_KEY)
-        }),
-        "plain client magistr_context must not carry UI metadata"
-    );
+    for tool_name in ["magistr_context", "plan_status"] {
+        let tool = plain_tools
+            .tools
+            .iter()
+            .find(|t| t.name == tool_name)
+            .unwrap_or_else(|| panic!("plain {tool_name}"));
+        assert!(
+            tool.meta.as_ref().is_none_or(|m| {
+                !m.contains_key("ui") && !m.contains_key(AppViews::ANTIGRAVITY_META_KEY)
+            }),
+            "plain client {tool_name} must not carry UI metadata"
+        );
+    }
     for tool in &plain_tools.tools {
         if let Some(meta) = &tool.meta {
             assert!(
@@ -138,12 +133,7 @@ async fn magistr_service_gates_context_decoration_and_ui_resources_on_capability
             .all(|r| !AppViews::is_ui_uri(&r.uri)),
         "plain client must see zero ui:// resources"
     );
-    let all_ui_uris = [
-        AppViews::OVERVIEW_URI,
-        AppViews::CHECK_CARD_URI,
-        AppViews::STEP_RECEIPT_URI,
-    ];
-    for uri in all_ui_uris {
+    for &uri in all_ui_uris {
         assert!(
             plain_client
                 .peer()
@@ -155,24 +145,13 @@ async fn magistr_service_gates_context_decoration_and_ui_resources_on_capability
     }
     let _ = plain_client.cancel().await;
     plain_handle.abort();
+    plain_tools
+}
 
-    let apps_svc = service;
-    let (server_io, client_io) = tokio::io::duplex(256 * 1024);
-    let apps_handle = tokio::spawn(async move {
-        let transport = super::super::protocol_cap::ProtocolCap::new(
-            &apps_svc,
-            rmcp::transport::IntoTransport::<RoleServer, std::io::Error, _>::into_transport(
-                server_io,
-            ),
-        );
-        let running = apps_svc.serve(transport).await.expect("serve apps");
-        let _ = running.waiting().await;
-    });
-    let apps_client = CapabilityClient { enable_ui: true }
-        .serve(client_io)
-        .await
-        .expect("apps client");
-
+async fn assert_magistr_apps_tools(
+    apps_client: &rmcp::service::RunningService<rmcp::RoleClient, CapabilityClient>,
+    plain_tools: &rmcp::model::ListToolsResult,
+) {
     let apps_tools = apps_client
         .peer()
         .list_tools(None)
@@ -227,10 +206,34 @@ async fn magistr_service_gates_context_decoration_and_ui_resources_on_capability
         "finish_step must not declare aux_pane"
     );
 
+    let apps_plan = apps_tools
+        .tools
+        .iter()
+        .find(|t| t.name == "plan_status")
+        .expect("apps plan_status");
+    let plan_meta = apps_plan.meta.as_ref().expect("plan_status _meta");
+    assert_eq!(
+        plan_meta.get("ui"),
+        Some(&json!({ "resourceUri": AppViews::PLAN_BOARD_URI }))
+    );
+    assert!(
+        plan_meta
+            .get("ui")
+            .and_then(|ui| ui.get("visibility"))
+            .is_none(),
+        "MagistrService already exposes plan_status and must not set visibility: [\"app\"]"
+    );
+    assert_eq!(
+        plan_meta.get(AppViews::ANTIGRAVITY_META_KEY),
+        Some(&json!({
+            "entrypoints": [{ "type": "global", "title": "Magistr Plan" }]
+        }))
+    );
+
     for apps_tool in apps_tools.tools.iter().filter(|t| {
         !matches!(
             t.name.as_ref(),
-            "magistr_context" | "check_step" | "finish_step"
+            "magistr_context" | "check_step" | "finish_step" | "plan_status"
         )
     }) {
         let plain_tool = plain_tools
@@ -245,12 +248,24 @@ async fn magistr_service_gates_context_decoration_and_ui_resources_on_capability
             apps_tool.name
         );
     }
+}
 
+async fn assert_magistr_apps_resources(
+    apps_client: &rmcp::service::RunningService<rmcp::RoleClient, CapabilityClient>,
+) {
     let apps_resources = apps_client
         .peer()
         .list_resources(None)
         .await
         .expect("apps resources/list");
+    assert_eq!(
+        apps_resources
+            .resources
+            .iter()
+            .filter(|r| AppViews::is_ui_uri(&r.uri))
+            .count(),
+        4
+    );
     for &(uri, expected_html) in AppViews::registered_html() {
         let res = apps_resources
             .resources
@@ -287,9 +302,54 @@ async fn magistr_service_gates_context_decoration_and_ui_resources_on_capability
             other => panic!("expected text resource contents, got {other:?}"),
         }
     }
+}
+
+async fn assert_magistr_apps_surface(
+    service: MagistrService,
+    plain_tools: &rmcp::model::ListToolsResult,
+) {
+    let (server_io, client_io) = tokio::io::duplex(256 * 1024);
+    let apps_handle = tokio::spawn(async move {
+        let transport = super::super::protocol_cap::ProtocolCap::new(
+            &service,
+            rmcp::transport::IntoTransport::<RoleServer, std::io::Error, _>::into_transport(
+                server_io,
+            ),
+        );
+        let running = service.serve(transport).await.expect("serve apps");
+        let _ = running.waiting().await;
+    });
+    let apps_client = CapabilityClient { enable_ui: true }
+        .serve(client_io)
+        .await
+        .expect("apps client");
+
+    assert_magistr_apps_tools(&apps_client, plain_tools).await;
+    assert_magistr_apps_resources(&apps_client).await;
 
     let _ = apps_client.cancel().await;
     apps_handle.abort();
+}
+
+#[tokio::test]
+async fn magistr_service_gates_context_decoration_and_ui_resources_on_capability() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("project");
+    std::fs::create_dir_all(&root).expect("project dir");
+    let data_dir = tmp.path().join("data");
+    let config = magistr_core::evidence::writer_config(&root, |_| None).with_data_dir(&data_dir);
+    let service = MagistrService::new(root, &config)
+        .await
+        .expect("magistr service");
+
+    let all_ui_uris = [
+        AppViews::OVERVIEW_URI,
+        AppViews::CHECK_CARD_URI,
+        AppViews::STEP_RECEIPT_URI,
+        AppViews::PLAN_BOARD_URI,
+    ];
+    let plain_tools = assert_magistr_plain_surface(&service, &all_ui_uris).await;
+    assert_magistr_apps_surface(service, &plain_tools).await;
 }
 
 fn service_call_params(name: &str, args: Value) -> CallToolRequestParams {

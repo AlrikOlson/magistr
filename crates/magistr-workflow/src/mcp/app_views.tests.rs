@@ -380,11 +380,93 @@ fn is_ui_uri_matches_only_ui_scheme() {
     assert!(AppViews::is_ui_uri(AppViews::OVERVIEW_URI));
     assert!(AppViews::is_ui_uri(AppViews::CHECK_CARD_URI));
     assert!(AppViews::is_ui_uri(AppViews::STEP_RECEIPT_URI));
+    assert!(AppViews::is_ui_uri(AppViews::PLAN_BOARD_URI));
     assert!(AppViews::is_ui_uri("ui://magistr/other.html"));
     assert!(!AppViews::is_ui_uri("plan://view"));
     assert!(!AppViews::is_ui_uri("decisions://pinned"));
     assert!(!AppViews::is_ui_uri("https://example.com"));
     assert!(!AppViews::is_ui_uri(""));
+}
+
+#[test]
+fn is_app_entrypoint_tool_matches_only_entrypoint_tools() {
+    assert!(AppViews::is_app_entrypoint_tool("plan_status"));
+    assert!(!AppViews::is_app_entrypoint_tool("plan_get"));
+    assert!(!AppViews::is_app_entrypoint_tool("read"));
+    assert!(!AppViews::is_app_entrypoint_tool("plan_export"));
+    assert!(!AppViews::is_app_entrypoint_tool("context"));
+    assert!(!AppViews::is_app_entrypoint_tool(""));
+}
+
+#[test]
+fn append_app_entrypoint_tools_merges_visibility_without_duplicating() {
+    let mut plan_with_existing_meta = tool_with_name("plan_status");
+    let mut existing = MetaObject::new();
+    existing.insert("existingKey".into(), serde_json::json!(true));
+    existing.insert("ui".into(), serde_json::json!({ "customFlag": 1 }));
+    plan_with_existing_meta.meta = Some(existing);
+
+    let mut tools = vec![tool_with_name("context")];
+    AppViews::append_app_entrypoint_tools(&mut tools, |name| {
+        (name == "plan_status").then(|| plan_with_existing_meta.clone())
+    });
+    assert_eq!(tools.len(), 2);
+    let appended_meta = tools[1].meta.as_ref().expect("appended plan_status meta");
+    assert_eq!(
+        appended_meta.get("existingKey"),
+        Some(&serde_json::json!(true))
+    );
+    assert_eq!(
+        appended_meta.get("ui"),
+        Some(&serde_json::json!({
+            "customFlag": 1,
+            "visibility": ["app"]
+        }))
+    );
+
+    // Calling again when plan_status is already present must not duplicate or alter it.
+    let mut present_tools = vec![tool_with_name("context"), tool_with_name("plan_status")];
+    let lookup_called = std::cell::Cell::new(false);
+    AppViews::append_app_entrypoint_tools(&mut present_tools, |_| {
+        lookup_called.set(true);
+        Some(tool_with_name("plan_status"))
+    });
+    assert!(
+        !lookup_called.get(),
+        "must not call lookup when already present"
+    );
+    assert_eq!(
+        present_tools
+            .iter()
+            .filter(|t| t.name == "plan_status")
+            .count(),
+        1
+    );
+    assert!(
+        present_tools[1].meta.is_none(),
+        "already-present plan_status must not gain app visibility"
+    );
+
+    // Appending from empty meta followed by decorate_tools yields complete entrypoint metadata.
+    let mut decorated = vec![tool_with_name("context")];
+    AppViews::append_app_entrypoint_tools(&mut decorated, |name| {
+        (name == "plan_status").then(|| tool_with_name("plan_status"))
+    });
+    AppViews::decorate_tools(&mut decorated);
+    let plan_meta = decorated[1].meta.as_ref().expect("decorated plan_status");
+    assert_eq!(
+        plan_meta.get("ui"),
+        Some(&serde_json::json!({
+            "visibility": ["app"],
+            "resourceUri": AppViews::PLAN_BOARD_URI
+        }))
+    );
+    assert_eq!(
+        plan_meta.get(AppViews::ANTIGRAVITY_META_KEY),
+        Some(&serde_json::json!({
+            "entrypoints": [{ "type": "global", "title": "Magistr Plan" }]
+        }))
+    );
 }
 
 #[test]
@@ -403,13 +485,20 @@ fn decorate_tools_attaches_ui_metadata_only_to_context_tools() {
     );
     check_step.meta = Some(check_existing);
 
+    let mut plan_status = tool_with_name("plan_status");
+    let mut plan_existing = MetaObject::new();
+    plan_existing.insert("existingPlanKey".into(), serde_json::json!(true));
+    plan_existing.insert("ui".into(), serde_json::json!({ "visibility": ["app"] }));
+    plan_status.meta = Some(plan_existing);
+
     let mut tools = vec![
         context,
         tool_with_name("magistr_context"),
         check_step,
         tool_with_name("finish_step"),
+        plan_status,
         tool_with_name("read"),
-        tool_with_name("plan_status"),
+        tool_with_name("plan_get"),
         tool_with_name("start_step"),
     ];
 
@@ -466,15 +555,48 @@ fn decorate_tools_attaches_ui_metadata_only_to_context_tools() {
         "finish_step is an inline conversation card and must not declare aux_pane"
     );
 
-    assert!(tools[4].meta.is_none(), "read must remain untouched");
-    assert!(tools[5].meta.is_none(), "plan_status must remain untouched");
-    assert!(tools[6].meta.is_none(), "start_step must remain untouched");
+    let plan_meta = tools[4].meta.as_ref().expect("plan_status meta");
+    assert_eq!(
+        plan_meta.get("existingPlanKey"),
+        Some(&serde_json::json!(true))
+    );
+    assert_eq!(
+        plan_meta.get("ui"),
+        Some(&serde_json::json!({
+            "visibility": ["app"],
+            "resourceUri": AppViews::PLAN_BOARD_URI
+        }))
+    );
+    assert_eq!(
+        plan_meta.get(AppViews::ANTIGRAVITY_META_KEY),
+        Some(&serde_json::json!({
+            "entrypoints": [{ "type": "global", "title": "Magistr Plan" }]
+        }))
+    );
+
+    assert!(tools[5].meta.is_none(), "read must remain untouched");
+    assert!(tools[6].meta.is_none(), "plan_get must remain untouched");
+    assert!(tools[7].meta.is_none(), "start_step must remain untouched");
+
+    let mut bare_plan = vec![tool_with_name("plan_status")];
+    AppViews::decorate_tools(&mut bare_plan);
+    let bare_meta = bare_plan[0].meta.as_ref().expect("bare plan_status meta");
+    assert_eq!(
+        bare_meta.get("ui"),
+        Some(&serde_json::json!({ "resourceUri": AppViews::PLAN_BOARD_URI }))
+    );
+    assert_eq!(
+        bare_meta.get(AppViews::ANTIGRAVITY_META_KEY),
+        Some(&serde_json::json!({
+            "entrypoints": [{ "type": "global", "title": "Magistr Plan" }]
+        }))
+    );
 }
 
 #[test]
 fn registered_views_list_and_read_within_size_budget() {
     let resources = AppViews::list_ui_resources();
-    assert_eq!(resources.len(), 3);
+    assert_eq!(resources.len(), 4);
 
     let expected_meta = [
         (
@@ -492,6 +614,11 @@ fn registered_views_list_and_read_within_size_budget() {
             "Magistr Step Receipt",
             "Point-in-time finished step receipt with checks, progress, and artifacts.",
         ),
+        (
+            AppViews::PLAN_BOARD_URI,
+            "Magistr Plan Board",
+            "Full-page plan board grouped by feature with readiness, blockers, and task details.",
+        ),
     ];
 
     for (idx, &(uri, name, description)) in expected_meta.iter().enumerate() {
@@ -507,7 +634,7 @@ fn registered_views_list_and_read_within_size_budget() {
     }
 
     let entries = AppViews::registered_html();
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), 4);
     for &(uri, html) in entries {
         assert!(AppViews::is_ui_uri(uri));
         assert!(!html.is_empty());
@@ -544,6 +671,7 @@ async fn unified_service_gates_ui_resources_on_client_capability() {
         AppViews::OVERVIEW_URI,
         AppViews::CHECK_CARD_URI,
         AppViews::STEP_RECEIPT_URI,
+        AppViews::PLAN_BOARD_URI,
     ];
 
     let server = build_unified();
@@ -624,17 +752,56 @@ async fn unified_service_gates_ui_resources_on_client_capability() {
 #[test]
 fn registered_html_passes_static_sandbox_audit() {
     let entries = AppViews::registered_html();
-    assert_eq!(entries.len(), 3, "expected 3 registered UI views");
+    assert_eq!(entries.len(), 4, "expected 4 registered UI views");
 
     let forbidden_schemes = ["http://", "https://", "ws://", "wss://"];
     let forbidden_apis = [
         "fetch(",
         "XMLHttpRequest",
         "WebSocket",
+        "EventSource",
         "localStorage",
         "sessionStorage",
         "indexedDB",
         "document.cookie",
+    ];
+    let forbidden_plan_board_ops = [
+        "plan_export",
+        "plan_add_task",
+        "plan_set_status",
+        "plan_update_task",
+        "plan_retire_task",
+        "plan_reprioritize",
+        "plan_resolve_proposal",
+        "plan_remove_proposal",
+        "plan_set_feature",
+        "plan_rename_feature",
+        "plan_close_feature",
+        "plan_focus_set",
+        "plan_start_task",
+        "plan_complete_task",
+        "plan_set_waiting_on",
+        "plan_clear_waiting_on",
+        "plan_link",
+        "tracker_setup",
+        "arrange_steps",
+        "start_step",
+        "record_progress",
+        "check_step",
+        "finish_step",
+        "run_open",
+        "run_finish",
+        "decision_record",
+        "request_capture",
+        "workspace_edit",
+        "fs_write",
+        "fs_edit",
+        "\"write\"",
+        "'write'",
+        "\"edit\"",
+        "'edit'",
+        "\"undo\"",
+        "'undo'",
     ];
 
     for &(uri, html) in entries {
@@ -665,6 +832,17 @@ fn registered_html_passes_static_sandbox_audit() {
                 html.contains("const MAX_IN_FLIGHT = 4"),
                 "{uri} must enforce MAX_IN_FLIGHT = 4 concurrency cap"
             );
+        } else if uri == AppViews::PLAN_BOARD_URI {
+            assert!(
+                html.contains("const MAX_IN_FLIGHT = 4"),
+                "{uri} must enforce MAX_IN_FLIGHT = 4 concurrency cap"
+            );
+            for forbidden_op in forbidden_plan_board_ops {
+                assert!(
+                    !html.contains(forbidden_op),
+                    "{uri} must stay read-only and must not reference {forbidden_op}"
+                );
+            }
         } else {
             assert!(
                 uri == AppViews::CHECK_CARD_URI || uri == AppViews::STEP_RECEIPT_URI,
@@ -1043,6 +1221,7 @@ async fn assert_plain_unified_surface(
         AppViews::OVERVIEW_URI,
         AppViews::CHECK_CARD_URI,
         AppViews::STEP_RECEIPT_URI,
+        AppViews::PLAN_BOARD_URI,
     ] {
         assert!(
             client
@@ -1100,10 +1279,32 @@ async fn assert_apps_unified_surface(
         "finish_step must not declare aux_pane"
     );
 
+    let plan_tool = ui_list
+        .tools
+        .iter()
+        .find(|t| t.name == "plan_status")
+        .expect("ui plan_status tool");
+    let plan_meta = plan_tool.meta.as_ref().expect("plan_status _meta");
+    assert_eq!(
+        plan_meta.get("ui"),
+        Some(&serde_json::json!({ "resourceUri": AppViews::PLAN_BOARD_URI }))
+    );
+    assert_eq!(
+        plan_meta.get(AppViews::ANTIGRAVITY_META_KEY),
+        Some(&serde_json::json!({
+            "entrypoints": [{ "type": "global", "title": "Magistr Plan" }]
+        }))
+    );
+
     let unchanged_count = ui_list
         .tools
         .iter()
-        .filter(|t| !matches!(t.name.as_ref(), "check_step" | "finish_step"))
+        .filter(|t| {
+            !matches!(
+                t.name.as_ref(),
+                "check_step" | "finish_step" | "plan_status"
+            )
+        })
         .map(|wire_tool| {
             let baseline = direct_tools
                 .iter()
@@ -1117,13 +1318,21 @@ async fn assert_apps_unified_surface(
             );
         })
         .count();
-    assert_eq!(unchanged_count, 54);
+    assert_eq!(unchanged_count, 53);
 
     let ui_resources = client
         .peer()
         .list_resources(None)
         .await
         .expect("ui resources/list");
+    assert_eq!(
+        ui_resources
+            .resources
+            .iter()
+            .filter(|r| AppViews::is_ui_uri(&r.uri))
+            .count(),
+        4
+    );
     for &(uri, expected_html) in AppViews::registered_html() {
         let resource = ui_resources
             .resources

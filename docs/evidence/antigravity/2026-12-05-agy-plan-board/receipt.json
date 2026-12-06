@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "suite": "plan-board",
+  "renderer": "chromium",
+  "renderer_version": "153.0.8010.12",
+  "timestamp": "2026-12-06T01:54:14.606281+00:00",
+  "uri": "ui://magistr/plan-board.html",
+  "html_sha256": "8b217ca0a46e4780cb7e0d94e0257a0d990f6b8600d835681503fcf4b13f243d",
+  "html_bytes": 90908,
+  "viewports": {
+    "plan-board-light.png": {
+      "width": 1280,
+      "height": 995
+    },
+    "plan-board-dark.png": {
+      "width": 1280,
+      "height": 995
+    },
+    "plan-board-task-open-light.png": {
+      "width": 1280,
+      "height": 1034
+    },
+    "plan-board-task-open-dark.png": {
+      "width": 1280,
+      "height": 1034
+    },
+    "plan-board-search-light.png": {
+      "width": 1280,
+      "height": 820
+    },
+    "plan-board-search-dark.png": {
+      "width": 1280,
+      "height": 820
+    }
+  },
+  "images": {
+    "plan-board-light.png": "e1c58cae8754db9b945c88607ce0a5249ee7d3f4693bb735184adef85ced3fe5",
+    "plan-board-dark.png": "01cdc2c10bdecd8cf407a6c0fb57ebe6e40c8a58f17e2b0dc63942acb20c126c",
+    "plan-board-task-open-light.png": "ff3ba69f8d8f7819a1b094d170620e1875c631697f13a389a9f9ba61b048da1a",
+    "plan-board-task-open-dark.png": "be73633dc0a920cc4decd7c3128e6d6d8e715e9478eae4b2e6eeb4e9b5375dcd",
+    "plan-board-search-light.png": "770c2c69a7f0cb89136137ffb38c7672fbaf5a5472000e38deae55e02811730f",
+    "plan-board-search-dark.png": "68c8a51136a41410f1694ca0e304305827eaa59c13dc1e7c6f285840a217426f"
+  },
+  "checks": {
+    "static_sandbox": true,
+    "zero_network_and_storage": true,
+    "read_only_native_view": true,
+    "plan_board_handshake_and_grouping": true,
+    "plan_board_open_task_details": true,
+    "dual_surface_execute_fallback": true,
+    "plan_board_500_task_paging_and_responsiveness": true,
+    "plan_board_phrase_search": true,
+    "plan_board_ready_search_combination": true,
+    "plan_board_refresh_clears_stale_fields": true,
+    "plan_board_theme_keyboard_and_narrow": true
+  },
+  "passed": true
+}
