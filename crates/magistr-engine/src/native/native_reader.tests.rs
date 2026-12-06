@@ -1,11 +1,52 @@
 use super::*;
-use crate::native::{NativeEngines, ProjectAuthority, TaskStatus, WriterRole};
+use crate::native::{
+    CheckContract, EvidencePort, NativeEngines, ProjectAuthority, SourceFreshness,
+    SourceObservation, SourceWitness, TaskStatus, WriterRole,
+};
+
+struct Fixed;
+
+impl SourceWitness for Fixed {
+    fn observation(&self) -> SourceObservation {
+        SourceObservation {
+            inputs: Vec::new(),
+            execution_digest: String::new(),
+            workspace_root: "/w".into(),
+            workspace_generation: None,
+            scheme: "fake/1".into(),
+            policy_digest: "p".into(),
+            revision: "r1".into(),
+            source_digest: "r1".into(),
+            config_digest: "c".into(),
+            consistency: "optimistic".into(),
+            captured_at_ms: 0,
+        }
+    }
+
+    fn validate(&self) -> Result<SourceFreshness, String> {
+        Ok(SourceFreshness::Unchanged)
+    }
+}
+
+struct Evidence;
+
+impl EvidencePort for Evidence {
+    fn observe(&self) -> Result<Box<dyn SourceWitness>, String> {
+        Ok(Box::new(Fixed))
+    }
+
+    fn required_checks(&self) -> Result<Vec<CheckContract>, String> {
+        Ok(Vec::new())
+    }
+}
 
 fn fixture() -> (tempfile::TempDir, NativeConfig, NativeEngines) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
     std::fs::create_dir(&root).unwrap();
-    let config = NativeConfig::from_lookup(root, |_| None).with_data_dir(temp.path().join("data"));
+    let config = NativeConfig::from_lookup(root, |_| None)
+        .with_data_dir(temp.path().join("data"))
+        .with_evidence(Arc::new(Evidence));
     let writer =
         ProjectAuthority::admit_for_project(&config, "feature-read".into(), WriterRole::Host)
             .unwrap()

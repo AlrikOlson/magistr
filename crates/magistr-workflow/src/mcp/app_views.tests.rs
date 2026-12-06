@@ -42,8 +42,12 @@ fn tool_with_name(name: &'static str) -> Tool {
 fn build_unified() -> UnifiedService {
     let mut cfg = DecisionConfig::default();
     cfg.display.color_output = false;
-    let run = RunService::new(RunEngine::new("test-app-views".into()));
-    let plan = PlanService::new(PlanEngine::new("test-app-views".into()), run.use_cases());
+    let use_cases = RunUseCases::new(Arc::new(Mutex::new(RunEngine::new(
+        "test-app-views".into(),
+    ))))
+    .with_evidence(Arc::new(ReuseTestEvidence));
+    let run = RunService::from_use_cases(use_cases.clone());
+    let plan = PlanService::new(PlanEngine::new("test-app-views".into()), use_cases);
     UnifiedService::new(
         DecisionService::new(ReasoningServer::new(cfg)),
         run,
@@ -225,6 +229,17 @@ fn normalize_dynamic_fields(value: &mut serde_json::Value) {
             {
                 *dur = serde_json::json!(0);
             }
+        }
+        if let Some(v) = obj.get_mut("details")
+            && let Some(s) = v.as_str()
+            && let Some(start) = s.find("; queue ")
+            && let Some(end) = s[start..].find(']')
+        {
+            let mut normalized = String::with_capacity(s.len());
+            normalized.push_str(&s[..start]);
+            normalized.push_str("; queue <ms>; execution <ms>]");
+            normalized.push_str(&s[start + end + 1..]);
+            *v = serde_json::Value::String(normalized);
         }
         for child in obj.values_mut() {
             normalize_dynamic_fields(child);
@@ -1334,10 +1349,9 @@ async fn exercise_step_over_wire(
             "check_step",
             serde_json::json!({
                 "step_id": "step-1",
-                "type": "manual",
+                "type": "test",
                 "name": "parity-check",
-                "passed": true,
-                "details": "self-reported ok",
+                "command": "exit 0",
                 "required": true
             }),
         ))

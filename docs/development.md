@@ -92,6 +92,12 @@ the loop does not automatically repeat failed commands. Task/check mutations
 return compact summaries; retrieve the full record with `context` and its
 `check_result_id` when needed.
 
+`finish_step` refuses while the latest result of any required check recorded on
+that step failed, is unverified (except a passing `review` check, which still
+must match the current source), is unsettled, or no longer matches the current
+source, naming each outstanding check. Steps with no required checks are
+unaffected; pass `required: false` only for optional checks.
+
 The structure check enforces cohesive modules, companion tests and dependency
 direction. Its allowlists only shrink. The duplication check checks the desktop
 against application-owned behavior; shared decisions belong to the application,

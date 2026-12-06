@@ -1,15 +1,79 @@
-//! Whether the current run's check_results let a task complete.
+//! Whether the current run's check_results let a task or step complete.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use crate::run::domain::check::{Check, CheckType};
 use crate::run::domain::check_result::CheckResult;
 use crate::run::domain::check_result_settlement::CheckResultSettlement;
 use crate::run::domain::goal::VerificationMode;
+use crate::run::domain::step::StepStatus;
+use crate::run::engine::RunEngine;
 
 use super::{
-    AcceptedCheckResult, CheckContract, CompletionEvidence, CompletionRefusal, OutstandingCheck,
-    RecoveredFailure, RunUseCases, SourceFreshness, SourceObservation, StepAdmission,
+    AcceptedCheckResult, CheckContract, CheckExecution, CompletionEvidence, CompletionRefusal,
+    OutstandingCheck, RecoveredFailure, RunError, RunUseCases, SourceFreshness, SourceObservation,
+    StepAdmission,
 };
+
+pub(super) struct StepCompletionGuard {
+    run_id: String,
+    step_instance: String,
+    step_checks_len: usize,
+    ledger_attempts_len: usize,
+    acceptance_revision: String,
+}
+
+impl StepCompletionGuard {
+    pub(super) fn matches(&self, engine: &RunEngine, step_id: &str) -> Result<bool, RunError> {
+        let snapshot = engine.snapshot();
+        if snapshot.run_id != self.run_id {
+            return Ok(false);
+        }
+        if engine.acceptance_revision().unwrap_or_default() != self.acceptance_revision {
+            return Ok(false);
+        }
+        let Ok(target) = snapshot.admit_step(Some(step_id)) else {
+            return Ok(false);
+        };
+        if target.step_instance != self.step_instance {
+            return Ok(false);
+        }
+        let Some(step) = snapshot.steps.iter().find(|step| step.id == step_id) else {
+            return Ok(false);
+        };
+        if step.checks.len() != self.step_checks_len {
+            return Ok(false);
+        }
+        let check_results = engine.check_results().for_run(&snapshot.run_id)?;
+        let attempts_len = check_results
+            .iter()
+            .filter(|result| result.target.step_instance == self.step_instance)
+            .count();
+        Ok(attempts_len == self.ledger_attempts_len)
+    }
+
+    pub(super) fn step_has_required_checks(
+        engine: &RunEngine,
+        step_id: &str,
+    ) -> Result<bool, RunError> {
+        let snapshot = engine.snapshot();
+        let Some(step) = snapshot.steps.iter().find(|step| step.id == step_id) else {
+            return Ok(false);
+        };
+        if !matches!(step.status, StepStatus::Active | StepStatus::Waiting) {
+            return Ok(false);
+        }
+        let Ok(target) = snapshot.admit_step(Some(step_id)) else {
+            return Ok(false);
+        };
+        let check_results = engine.check_results().for_run(&snapshot.run_id)?;
+        let by_check = attempts_by_check(&check_results, &target.step_instance);
+        if by_check.is_empty() && step.checks.is_empty() {
+            return Ok(false);
+        }
+        Ok(!required_step_attempts(&by_check, &step.checks).is_empty())
+    }
+}
 
 impl RunUseCases {
     /// Decide whether the task scoped as `scope` may complete on the
@@ -172,6 +236,206 @@ impl RunUseCases {
             Err(CompletionRefusal::Outstanding(Box::new(evidence)))
         }
     }
+
+    /// Decide whether `step_id` may finish on the evidence of the required
+    /// checks recorded on it. Returns `Ok(None)` when the step is missing,
+    /// already not active/waiting, or has no required checks; otherwise returns
+    /// `Ok(Some(evidence))` if every required check passed and still matches
+    /// the current source, or `Err(CompletionRefusal)` naming every blocker.
+    pub fn verify_step_completion(
+        &self,
+        step_id: &str,
+    ) -> Result<Option<CompletionEvidence>, CompletionRefusal> {
+        Ok(self
+            .verify_step_for_complete(step_id)?
+            .map(|(evidence, _)| evidence))
+    }
+
+    pub(super) fn verify_step_for_complete(
+        &self,
+        step_id: &str,
+    ) -> Result<Option<(CompletionEvidence, StepCompletionGuard)>, CompletionRefusal> {
+        let (snapshot, acceptance_revision, ledger, step_checks) = {
+            let engine = self
+                .lock()
+                .map_err(|reason| CompletionRefusal::EvidenceUnavailable {
+                    reason: reason.to_string(),
+                })?;
+            let snapshot = engine.snapshot();
+            let Some(step) = snapshot.steps.iter().find(|step| step.id == step_id) else {
+                return Ok(None);
+            };
+            if !matches!(step.status, StepStatus::Active | StepStatus::Waiting) {
+                return Ok(None);
+            }
+            let step_checks = step.checks.clone();
+            (
+                snapshot,
+                engine.acceptance_revision().unwrap_or_default(),
+                engine.check_results().clone(),
+                step_checks,
+            )
+        };
+        let target = snapshot.admit_step(Some(step_id)).map_err(|reason| {
+            CompletionRefusal::StepNotCurrent {
+                step_id: step_id.to_owned(),
+                reason,
+            }
+        })?;
+        let step_checks_len = step_checks.len();
+        let check_results = ledger.for_run(&snapshot.run_id).map_err(|reason| {
+            CompletionRefusal::EvidenceUnavailable {
+                reason: reason.to_string(),
+            }
+        })?;
+        let by_check = attempts_by_check(&check_results, &target.step_instance);
+        let ledger_attempts_len = by_check.values().map(Vec::len).sum::<usize>();
+        let required_attempts = required_step_attempts(&by_check, &step_checks);
+        if required_attempts.is_empty() {
+            return Ok(None);
+        }
+
+        let mut evidence = CompletionEvidence {
+            run_id: snapshot.run_id.clone(),
+            step_id: target.step_id.clone(),
+            step_instance: target.step_instance.clone(),
+            source_revision: String::new(),
+            config_digest: String::new(),
+            acceptance_revision: acceptance_revision.clone(),
+            accepted: Vec::new(),
+            recovered: Vec::new(),
+            outstanding: Vec::new(),
+        };
+        let mut observations = BTreeMap::new();
+        let mut observed_source = false;
+        for (name, attempt) in required_attempts {
+            match attempt {
+                LatestStepAttempt::Direct(check) => {
+                    evidence.outstanding.push(OutstandingCheck {
+                        check: name.to_owned(),
+                        check_result_id: None,
+                        reason: direct_check_refusal(check),
+                    });
+                }
+                LatestStepAttempt::Ledger(attempts) => {
+                    let Some(latest) = attempts.last() else {
+                        continue;
+                    };
+                    if let Some(reason) = reason_before_source(latest, None) {
+                        record_judgement(&mut evidence, name, attempts, latest, Some(reason));
+                        continue;
+                    }
+                    let port = self
+                        .evidence
+                        .as_ref()
+                        .ok_or(CompletionRefusal::NoEvidenceCapability)?;
+                    let current = observe_check_result(port.as_ref(), &mut observations, latest)?;
+                    if !observed_source {
+                        evidence.source_revision = current.revision.clone();
+                        evidence.config_digest = current.config_digest.clone();
+                        observed_source = true;
+                    }
+                    let refusal = reason_against_current(latest, &current, &acceptance_revision);
+                    record_judgement(&mut evidence, name, attempts, latest, refusal);
+                }
+            }
+        }
+        if !evidence.is_complete() {
+            return Err(CompletionRefusal::Outstanding(Box::new(evidence)));
+        }
+        Ok(Some((
+            evidence,
+            StepCompletionGuard {
+                run_id: snapshot.run_id,
+                step_instance: target.step_instance,
+                step_checks_len,
+                ledger_attempts_len,
+                acceptance_revision,
+            },
+        )))
+    }
+}
+
+enum LatestStepAttempt<'a> {
+    Ledger(&'a [&'a CheckResult]),
+    Direct(&'a Check),
+}
+
+fn required_step_attempts<'a>(
+    by_check: &'a BTreeMap<&'a str, Vec<&'a CheckResult>>,
+    step_checks: &'a [Check],
+) -> Vec<(&'a str, LatestStepAttempt<'a>)> {
+    let mut latest_step_checks: BTreeMap<&str, &Check> = BTreeMap::new();
+    for check in step_checks {
+        latest_step_checks.insert(check.name.as_str(), check);
+    }
+    let names: BTreeSet<&str> = by_check
+        .keys()
+        .copied()
+        .chain(latest_step_checks.keys().copied())
+        .collect();
+    let mut required = Vec::new();
+    for name in names {
+        let ledger_attempts = by_check.get(name).map(Vec::as_slice);
+        let latest_step = latest_step_checks.get(name).copied();
+        let attempt = match (latest_step, ledger_attempts) {
+            (Some(direct), Some(attempts)) if direct.check_result_id.is_none() => {
+                if attempts
+                    .last()
+                    .is_some_and(|ledger| ledger_attempt_is_newer(ledger, direct))
+                {
+                    LatestStepAttempt::Ledger(attempts)
+                } else {
+                    LatestStepAttempt::Direct(direct)
+                }
+            }
+            (Some(direct), None) => LatestStepAttempt::Direct(direct),
+            (_, Some(attempts)) => LatestStepAttempt::Ledger(attempts),
+            (None, None) => continue,
+        };
+        let is_required = match attempt {
+            LatestStepAttempt::Ledger(attempts) => {
+                attempts.last().is_some_and(|result| result.required)
+            }
+            LatestStepAttempt::Direct(check) => check.required,
+        };
+        if is_required {
+            required.push((name, attempt));
+        }
+    }
+    required
+}
+
+fn ledger_attempt_is_newer(ledger: &CheckResult, direct: &Check) -> bool {
+    let parsed = (
+        chrono::DateTime::parse_from_rfc3339(&ledger.admitted_at),
+        chrono::DateTime::parse_from_rfc3339(&direct.timestamp),
+    );
+    match parsed {
+        (Ok(admitted), Ok(recorded)) => {
+            admitted > recorded || (ledger.settlement.is_none() && admitted >= recorded)
+        }
+        _ => {
+            ledger.admitted_at > direct.timestamp
+                || (ledger.settlement.is_none() && ledger.admitted_at >= direct.timestamp)
+        }
+    }
+}
+
+fn direct_check_refusal(check: &Check) -> String {
+    if !check.passed {
+        format!(
+            "the latest attempt did not pass{}",
+            check
+                .exit_code
+                .map(|code| format!(" (exit {code})"))
+                .unwrap_or_default()
+        )
+    } else if !check.verified && check.check_type != CheckType::Review {
+        "the latest attempt was self-reported, not run by the server".into()
+    } else {
+        "the latest attempt observed no source".into()
+    }
 }
 
 /// Each check's check results on one step instance, oldest attempt first.
@@ -209,6 +473,16 @@ fn judge(
         return;
     };
     let refusal = reason_to_refuse(latest, contract, current, acceptance_revision);
+    record_judgement(evidence, check, attempts, latest, refusal);
+}
+
+fn record_judgement(
+    evidence: &mut CompletionEvidence,
+    check: &str,
+    attempts: &[&CheckResult],
+    latest: &CheckResult,
+    refusal: Option<String>,
+) {
     match refusal {
         Some(reason) => evidence.outstanding.push(OutstandingCheck {
             check: check.to_owned(),
@@ -238,17 +512,9 @@ fn judge(
     }
 }
 
-/// The first reason the latest check_result is not current evidence, or `None`.
-/// Each identity is judged on its own and named in the reason: the
-/// workspace, the scheme, the selection policy, the source bytes, the
-/// external configuration and the acceptance revision. The owner
-/// generation is not judged.
-fn reason_to_refuse(
-    latest: &CheckResult,
-    contract: Option<&CheckContract>,
-    current: &SourceObservation,
-    acceptance_revision: &str,
-) -> Option<String> {
+/// Checks that reject a check_result solely from its own record, before
+/// comparing against any current workspace observation.
+fn reason_before_source(latest: &CheckResult, contract: Option<&CheckContract>) -> Option<String> {
     let execution = match latest.execution() {
         None => {
             return Some(
@@ -265,7 +531,18 @@ fn reason_to_refuse(
         return Some("the latest attempt was recorded as not required".into());
     }
     if !execution.verified() {
-        return Some("the latest attempt was self-reported, not run by the server".into());
+        if matches!(execution, CheckExecution::ReuseUnavailable { .. }) || !execution.passed() {
+            return Some(format!(
+                "the latest attempt did not pass ({})",
+                execution.label()
+            ));
+        }
+        if contract.is_none() && latest.check_type == CheckType::Review {
+            // A passing review check cannot run as a shell command; it still
+            // must match the current source observation below.
+        } else {
+            return Some("the latest attempt was self-reported, not run by the server".into());
+        }
     }
     if !execution.passed() {
         return Some(format!(
@@ -282,9 +559,9 @@ fn reason_to_refuse(
             contract.command
         ));
     }
-    let Some(source) = &latest.source else {
+    if latest.source.is_none() {
         return Some("the latest attempt observed no source".into());
-    };
+    }
     match &latest.freshness {
         Some(SourceFreshness::Unchanged) => {}
         Some(SourceFreshness::Changed { paths }) => {
@@ -312,6 +589,19 @@ fn reason_to_refuse(
         }
         None => return Some("the latest attempt recorded no source validation".into()),
     }
+    None
+}
+
+/// Checks that compare an otherwise-valid check_result against the current
+/// source observation and acceptance revision.
+fn reason_against_current(
+    latest: &CheckResult,
+    current: &SourceObservation,
+    acceptance_revision: &str,
+) -> Option<String> {
+    let Some(source) = &latest.source else {
+        return Some("the latest attempt observed no source".into());
+    };
     if let Some(drift) = source.drift_to(current) {
         return Some(drift.to_string());
     }
@@ -319,6 +609,21 @@ fn reason_to_refuse(
         return Some("the goal's acceptance changed since the check ran".into());
     }
     None
+}
+
+/// The first reason the latest check_result is not current evidence, or `None`.
+/// Each identity is judged on its own and named in the reason: the
+/// workspace, the scheme, the selection policy, the source bytes, the
+/// external configuration and the acceptance revision. The owner
+/// generation is not judged.
+fn reason_to_refuse(
+    latest: &CheckResult,
+    contract: Option<&CheckContract>,
+    current: &SourceObservation,
+    acceptance_revision: &str,
+) -> Option<String> {
+    reason_before_source(latest, contract)
+        .or_else(|| reason_against_current(latest, current, acceptance_revision))
 }
 
 fn observe_check_result(

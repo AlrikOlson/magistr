@@ -2666,7 +2666,12 @@ async fn recorded_verification_survives_finalization_without_running_unrelated_c
                 .unwrap();
             }
             if case != "focused-active" {
-                agent_side.finish_step("verify", vec![]).unwrap();
+                let finish = agent_side.finish_step("verify", vec![]);
+                if case == "failed-check" {
+                    assert!(finish.is_err());
+                } else {
+                    finish.unwrap();
+                }
                 agent_side.run_finish(vec![], None).unwrap();
                 if valid {
                     agent_side

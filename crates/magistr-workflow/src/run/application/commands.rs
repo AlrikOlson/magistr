@@ -12,7 +12,8 @@ use crate::run::domain::{
 use crate::run::engine::RunEngine;
 
 use super::{
-    GoalSet, PlanChange, PlanSnapshot, RunError, RunReport, RunSnapshot, RunStatus, RunUseCases,
+    CompletionRefusal, GoalSet, PlanChange, PlanSnapshot, RunError, RunReport, RunSnapshot,
+    RunStatus, RunUseCases, completion::StepCompletionGuard,
 };
 
 impl RunUseCases {
@@ -145,7 +146,21 @@ impl RunUseCases {
         step_id: &str,
         artifacts: Vec<Artifact>,
     ) -> Result<Observed<Step>, RunError> {
-        self.lock()?.complete_step(step_id, artifacts)
+        let verified = self
+            .verify_step_for_complete(step_id)
+            .map_err(run_error_from_completion_refusal)?;
+        let mut engine = self.lock()?;
+        let guard_ok = match verified {
+            Some((_, guard)) => guard.matches(&engine, step_id)?,
+            None => !StepCompletionGuard::step_has_required_checks(&engine, step_id)?,
+        };
+        if !guard_ok {
+            return Err(RunError::refused(
+                "stale_target",
+                "The step changed while its required checks were verified; finish the step again.",
+            ));
+        }
+        engine.complete_step(step_id, artifacts)
     }
 
     pub fn step_check_results(
@@ -196,4 +211,17 @@ impl RunUseCases {
     pub fn reset(&self) -> Result<Observed<()>, RunError> {
         self.lock()?.reset()
     }
+}
+
+fn run_error_from_completion_refusal(refusal: CompletionRefusal) -> RunError {
+    let kind = match &refusal {
+        CompletionRefusal::NoEvidenceCapability => "no_evidence_capability",
+        CompletionRefusal::EvidenceUnavailable { .. } => "source_unavailable",
+        CompletionRefusal::Outstanding(_) => "required_checks_outstanding",
+        CompletionRefusal::NoGoal
+        | CompletionRefusal::ForeignScope { .. }
+        | CompletionRefusal::StepNotCurrent { .. }
+        | CompletionRefusal::NoCheckResults { .. } => "invalid_state",
+    };
+    RunError::refused(kind, refusal.to_string())
 }

@@ -65,6 +65,11 @@ tooling.
 - `arrange_steps` step types are `research`, `implement`, `test`, `review`,
   `config`, and `docs`. Change lifecycle with `start_step` and `finish_step`;
   keep only one step active. Record material progress with `record_progress`.
+  `finish_step` refuses when the latest result of any required check recorded
+  on that step failed, is unverified (except a passing `review` check, which
+  still requires the source to stay unchanged), unsettled, or no longer
+  matches the current source (naming each check); steps with no required
+  checks are unaffected.
 - Omit `note` in `decision_record` to allocate it. Link the returned
   note; the total note count is not the next number. Use `note` to link a
   `record_progress` entry to reasoning.
@@ -110,8 +115,9 @@ tooling.
   `verification` in project.json; `timeout_secs` overrides one check's budget.
   Mutation responses return compact check result and step summaries; use `context` or
   native queries for the full record instead of requesting the whole trace.
-  Never manufacture checks with `passed: true` or copied shell summaries.
-  Inspect native errors and lifecycle refusals before proceeding.
+  Never manufacture command checks with `passed: true` or copied shell summaries;
+  pass `required: false` only for optional checks. Inspect native errors and
+  lifecycle refusals before proceeding.
 - Append iteration records to `.magistr/iteration-log.md`; include the file
   in a commit only if Git already tracks it. Never force-add ignored local
   state. Stage and commit only the current iteration's changes.

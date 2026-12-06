@@ -239,6 +239,20 @@ accepting a `done` status proposal are refused toward `plan_complete_task`.
 `outstanding_failures`, and its failed-required warning names only the
 outstanding ones.
 
+`finish_step` (`RunUseCases::complete_step` ->
+`RunUseCases::verify_step_completion` / `verify_step_for_complete`) enforces
+the same per-step evidence gate for any step carrying required checks: it
+refuses when the latest attempt of any required check recorded on that step
+instance (across ledger receipts and direct step checks) is unsettled or not
+`Applied`, failed, is unverified (except a passing `CheckType::Review` check
+without a check contract, which still must match the current source), or has
+a source observation, freshness, or acceptance revision that no longer matches
+the current workspace, and `StepCompletionGuard` confirms under the engine lock
+that the step, its checks, and the acceptance revision did not change while
+observing source. Refusals name each outstanding check
+(`required_checks_outstanding`), while steps with no required checks (or only
+`required: false` optional checks) skip source observation and finish as before.
+
 Limits: an optimistic observation certifies agreement of two reads, never
 isolation (`SourceExport` is the immutable path and is not consumed by
 checks yet); a `Changed` freshness names paths only when the admitting

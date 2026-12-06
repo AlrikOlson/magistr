@@ -53,7 +53,11 @@ Edit no source before the run and its steps exist.
 starting it again; otherwise `start_step` the next one. For behavior changes,
 write a failing test first, make it pass, then clean up with tests green.
 Record progress and notes as findings arrive, and update the steps when
-findings change the work. `finish_step` with its results.
+findings change the work. `finish_step` with its results; `finish_step` refuses
+when the latest result of any required check recorded on that step failed, is
+unverified (except a passing `review` check, which still requires the source
+to stay unchanged), is unsettled, or no longer matches the current source,
+naming each check (steps with no required checks are unaffected).
 
 ### Verify, finish and commit
 
@@ -62,8 +66,13 @@ findings change the work. `finish_step` with its results.
    must pass and be recorded. A failing check is part of this task: fix the
    cause and rerun what it affects.
 2. Check the result against each definition-of-done item. Finish the step with
-   its results, then `plan_complete_task` with `step_ref: "step:<id>"` for the
-   verification step. Add discoveries as ideas.
+   `finish_step` and its results, then `plan_complete_task` with
+   `step_ref: "step:<id>"` for the verification step. `finish_step` refuses
+   when the latest result of any required check recorded on that step failed,
+   is unverified (except a passing `review` check, which still requires the
+   source to stay unchanged), is unsettled, or no longer matches the current
+   source, naming each check; steps with no required checks are unaffected. Add
+   discoveries as ideas.
 3. Record the closing note (what shipped, the checks used, what is still not
    verified) and `run_finish`. A refusal here leaves the task unfinished:
    recover and retry before treating it as waiting.

@@ -10,6 +10,9 @@ use magistr_workflow::mcp::UnifiedService;
 use magistr_workflow::plan::{PlanEngine, PlanService};
 use magistr_workflow::request::{RequestEngine, RequestService};
 use magistr_workflow::run::RunService;
+use magistr_workflow::run::application::{
+    CheckContract, EvidencePort, RunUseCases, SourceFreshness, SourceObservation, SourceWitness,
+};
 use magistr_workflow::run::domain::step::StepType;
 use magistr_workflow::run::engine::RunEngine;
 use rmcp::{
@@ -31,6 +34,42 @@ fn composed_results_preserve_both_wire_representations_and_failure() {
         data
     );
     assert_eq!(result.is_error, Some(true));
+}
+
+struct FixedWitness;
+
+impl SourceWitness for FixedWitness {
+    fn observation(&self) -> SourceObservation {
+        SourceObservation {
+            inputs: Vec::new(),
+            execution_digest: "exec-digest-1".into(),
+            workspace_root: ".".into(),
+            workspace_generation: None,
+            scheme: "test/1".into(),
+            policy_digest: "policy-1".into(),
+            revision: "rev-1".into(),
+            source_digest: "src-1".into(),
+            config_digest: "cfg-1".into(),
+            consistency: "optimistic".into(),
+            captured_at_ms: 0,
+        }
+    }
+
+    fn validate(&self) -> Result<SourceFreshness, String> {
+        Ok(SourceFreshness::Unchanged)
+    }
+}
+
+struct FixedEvidence;
+
+impl EvidencePort for FixedEvidence {
+    fn observe(&self) -> Result<Box<dyn SourceWitness>, String> {
+        Ok(Box::new(FixedWitness))
+    }
+
+    fn required_checks(&self) -> Result<Vec<CheckContract>, String> {
+        Ok(Vec::new())
+    }
 }
 
 fn build_workflow_unified() -> UnifiedService {
@@ -55,8 +94,10 @@ fn build_workflow_unified() -> UnifiedService {
         )
         .expect("add step");
     engine.start_step("step-1").expect("start step");
-    let run = RunService::new(engine);
-    let plan = PlanService::new(PlanEngine::new("test-unified-mcp".into()), run.use_cases());
+    let use_cases =
+        RunUseCases::new(Arc::new(Mutex::new(engine))).with_evidence(Arc::new(FixedEvidence));
+    let run = RunService::from_use_cases(use_cases.clone());
+    let plan = PlanService::new(PlanEngine::new("test-unified-mcp".into()), use_cases);
     let decision = DecisionService::new(ReasoningServer::new_for_project(
         cfg,
         "test-unified-mcp".into(),
@@ -546,10 +587,9 @@ async fn assert_plain_calls(
             "check_step",
             json!({
                 "step_id": "step-1",
-                "type": "manual",
+                "type": "test",
                 "name": "unified-check",
-                "passed": true,
-                "details": "ok",
+                "command": "exit 0",
                 "required": true
             }),
         ))
@@ -906,10 +946,9 @@ async fn assert_apps_tool_calls(
             "check_step",
             json!({
                 "step_id": "step-1",
-                "type": "manual",
+                "type": "test",
                 "name": "unified-check",
-                "passed": true,
-                "details": "ok",
+                "command": "exit 0",
                 "required": true
             }),
         ))
@@ -982,7 +1021,7 @@ async fn assert_apps_tool_calls(
     assert_eq!(receipt_checks.len(), 1);
     assert_eq!(
         receipt_checks[0]["execution"],
-        json!({ "kind": "self_reported", "passed": true })
+        json!({ "kind": "exited", "code": 0 })
     );
     assert_eq!(receipt_checks[0]["reused"], false);
     assert!(receipt_checks[0]["duration_ms"].is_u64());

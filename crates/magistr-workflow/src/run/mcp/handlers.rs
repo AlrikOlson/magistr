@@ -348,7 +348,7 @@ impl RunService {
 
     #[tool(
         name = "finish_step",
-        description = "Close a step and record what was produced.\n\nInputs: step_id (required), artifacts (array of {type, ref, description}).\n\nReturns: the finished step.\n\nPitfalls: can only finish a step that is active or waiting.",
+        description = "Close a step and record what was produced.\n\nInputs: step_id (required), artifacts (array of {type, ref, description}).\n\nReturns: the finished step.\n\nPitfalls: can only finish an active or waiting step. Refused if the latest result of any required check recorded on the step failed, is unverified (except a passing review check), unsettled, or no longer matches the current source; the refusal names each check. Steps with no required checks are unaffected.",
         annotations(
             title = "Complete step",
             read_only_hint = false,
@@ -404,7 +404,7 @@ impl RunService {
 
     #[tool(
         name = "check_step",
-        description = "Run and record a check on step_id (defaults to the active step). PREFER passing `command`: the server runs it and records the real exit code, details and verified:true. Without command, passed is required and remains self-reported; use this only for checks that cannot run as commands. Optional report {format:'junit', path} parses a runner-produced report into counts and failing test names. A missing or malformed report does not change pass/fail or verified; the response reports the parsing error. Request a report from the runner instead of scraping stdout. Returns the recorded check and report/results when requested. Failed required checks and self-reported passes are flagged when the run finishes.",
+        description = "Run and record a check on step_id (defaults to the active step). PREFER passing `command`: the server runs it and records the real exit code, details and verified:true. Without command, passed is required and remains self-reported; use this only for checks that cannot run as commands. Optional report {format:'junit', path} parses a runner-produced report into counts and failing test names. A missing or malformed report does not change pass/fail or verified; the response reports the parsing error. Request a report from the runner instead of scraping stdout. Returns the recorded check and report/results when requested. Finishing a step is refused while the latest result of any required check recorded on it failed, is unverified (except a passing review check), or no longer matches the current source.",
         annotations(
             title = "Record check",
             read_only_hint = false,

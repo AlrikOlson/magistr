@@ -10,7 +10,11 @@ use magistr_workflow::run::application::{
     CheckContract, CheckExecution, CheckOutcome, CheckRequest, CheckSettlement, CompletionRefusal,
     EvidencePort, RunUseCases, SourceFreshness, SourceObservation, SourceWitness,
 };
-use magistr_workflow::run::domain::{check::CheckType, goal::VerificationMode, step::StepType};
+use magistr_workflow::run::domain::{
+    check::CheckType,
+    goal::VerificationMode,
+    step::{StepStatus, StepType},
+};
 use magistr_workflow::run::engine::RunEngine;
 use magistr_workflow::run::persistence::{Persistence, PersistenceConfig};
 
@@ -608,7 +612,9 @@ fn late_settlement_after_rollover_stays_under_its_check_result_and_a_reused_name
         .unwrap()
         .value;
     let first_run = admission.target.run_id.clone();
-    cases.complete_step("verify", vec![]).unwrap();
+    let refused = cases.complete_step("verify", vec![]).unwrap_err();
+    assert_eq!(refused.kind(), "required_checks_outstanding");
+    assert!(refused.message().contains("test"), "{refused}");
     cases.finalize(vec![], None).unwrap();
     planned(&cases);
     let settled = cases
@@ -1333,4 +1339,486 @@ async fn reuse_only_misses_settle_without_a_process_or_a_claimed_test_failure() 
     ));
     cases.settle_check(admission, missing).unwrap();
     assert!(cases.verify_completion("task:c1", None).is_err());
+}
+
+fn unverified_cases(root: &std::path::Path) -> RunUseCases {
+    let persistence = Persistence::new(&PersistenceConfig {
+        enabled: true,
+        data_dir: root.into(),
+    });
+    RunUseCases::new(Arc::new(Mutex::new(
+        RunEngine::new("project".into()).with_persistence(persistence),
+    )))
+}
+
+fn self_reported_request(
+    check_type: CheckType,
+    name: &str,
+    passed: bool,
+    required: bool,
+) -> CheckRequest {
+    CheckRequest {
+        options: Default::default(),
+        step_id: None,
+        check_type,
+        name: name.into(),
+        passed: Some(passed),
+        details: String::new(),
+        required,
+        command: None,
+        report: None,
+    }
+}
+
+fn self_reported_outcome(passed: bool) -> CheckOutcome {
+    CheckOutcome {
+        passed,
+        details: String::new(),
+        verified: false,
+        command: None,
+        exit_code: None,
+        execution: CheckExecution::SelfReported { passed },
+        report: None,
+        results: None,
+    }
+}
+
+fn settle_self_reported(
+    cases: &RunUseCases,
+    check_type: CheckType,
+    name: &str,
+    passed: bool,
+    required: bool,
+) -> CheckSettlement {
+    let req = self_reported_request(check_type, name, passed, required);
+    let admission = cases.admit_check(req).unwrap().value;
+    cases
+        .settle_check(admission, self_reported_outcome(passed))
+        .unwrap()
+}
+
+fn step_status(cases: &RunUseCases, step_id: &str) -> StepStatus {
+    cases
+        .snapshot()
+        .unwrap()
+        .steps
+        .into_iter()
+        .find(|step| step.id == step_id)
+        .expect("step present")
+        .status
+}
+
+fn assert_complete_refused(cases: &RunUseCases, step_id: &str, fragments: &[&str]) {
+    let error = cases.complete_step(step_id, vec![]).unwrap_err();
+    assert_eq!(error.kind(), "required_checks_outstanding", "{error}");
+    let message = error.message();
+    for fragment in fragments {
+        assert!(
+            message.contains(fragment),
+            "expected `{fragment}` in refusal:\n{message}"
+        );
+    }
+}
+
+fn admit_stale_check(cases: &RunUseCases, name: &str) {
+    let admission = cases
+        .admit_check(request(name, "cargo test"))
+        .unwrap()
+        .value;
+    cases
+        .set_goal_with_verification(
+            "Other run".into(),
+            vec![],
+            vec![],
+            "task:other".into(),
+            VerificationMode::Full,
+        )
+        .unwrap();
+    let settled = cases
+        .settle_check(
+            admission,
+            outcome(CheckExecution::Exited { code: 0 }, "cargo test"),
+        )
+        .unwrap();
+    assert!(matches!(settled, CheckSettlement::Stale { .. }));
+    cases
+        .set_goal_with_verification(
+            "Current run".into(),
+            vec!["it works".into()],
+            vec![],
+            "task:c1".into(),
+            VerificationMode::Full,
+        )
+        .unwrap();
+}
+
+#[test]
+fn step_completion_allows_steps_without_checks_and_optional_checks_only() {
+    let no_evidence_dir = tempfile::tempdir().unwrap();
+    let plain = unverified_cases(no_evidence_dir.path());
+    planned(&plain);
+    let done = plain.complete_step("verify", vec![]).unwrap().value;
+    assert_eq!(done.status, StepStatus::Done);
+
+    let optional_no_evidence = tempfile::tempdir().unwrap();
+    let plain_opt = unverified_cases(optional_no_evidence.path());
+    planned(&plain_opt);
+    let mut opt_fail = request("opt-fail", "cargo test");
+    opt_fail.required = false;
+    let admission = plain_opt.admit_check(opt_fail).unwrap().value;
+    plain_opt
+        .settle_check(
+            admission,
+            outcome(CheckExecution::Exited { code: 1 }, "cargo test"),
+        )
+        .unwrap();
+    assert_eq!(
+        plain_opt
+            .complete_step("verify", vec![])
+            .unwrap()
+            .value
+            .status,
+        StepStatus::Done
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let world = world();
+    let cases = stored(temp.path(), &world);
+    planned(&cases);
+    let mut opt_exec = request("opt-failed", "cargo test");
+    opt_exec.required = false;
+    let admission = cases.admit_check(opt_exec).unwrap().value;
+    cases
+        .settle_check(
+            admission,
+            outcome(CheckExecution::Exited { code: 1 }, "cargo test"),
+        )
+        .unwrap();
+    settle_self_reported(&cases, CheckType::Test, "opt-self", true, false);
+    let mut opt_pending = request("opt-pending", "cargo test");
+    opt_pending.required = false;
+    cases.admit_check(opt_pending).unwrap();
+    cases
+        .record_check(
+            self_reported_request(CheckType::Manual, "opt-direct", false, false),
+            self_reported_outcome(false),
+        )
+        .unwrap();
+    assert_eq!(
+        cases.complete_step("verify", vec![]).unwrap().value.status,
+        StepStatus::Done
+    );
+}
+
+#[test]
+fn step_completion_refuses_every_required_failure_and_names_check() {
+    let cases_to_fail = [
+        ("exit-fail", CheckExecution::Exited { code: 1 }, "exit 1"),
+        ("timed-out", CheckExecution::TimedOut, "timed out"),
+        ("cancelled", CheckExecution::Cancelled, "cancelled"),
+        (
+            "launch-fail",
+            CheckExecution::LaunchFailed {
+                reason: "no such file".into(),
+            },
+            "launch failed",
+        ),
+        (
+            "reuse-miss",
+            CheckExecution::ReuseUnavailable {
+                reason: "no cached pass".into(),
+            },
+            "not run",
+        ),
+    ];
+    for (name, execution, fragment) in cases_to_fail {
+        let temp = tempfile::tempdir().unwrap();
+        let world = world();
+        let cases = stored(temp.path(), &world);
+        planned(&cases);
+        run(&cases, name, "cargo test", execution);
+        assert_complete_refused(&cases, "verify", &[name, fragment]);
+        assert_eq!(step_status(&cases, "verify"), StepStatus::Active);
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let world = world();
+    let cases = stored(temp.path(), &world);
+    planned(&cases);
+    settle_self_reported(&cases, CheckType::Test, "self-fail", false, true);
+    assert_complete_refused(&cases, "verify", &["self-fail", "self-reported failure"]);
+    assert_eq!(step_status(&cases, "verify"), StepStatus::Active);
+}
+
+#[test]
+fn step_completion_refuses_unverified_non_review_passes_and_direct_checks() {
+    for (check_type, name) in [
+        (CheckType::Test, "unverified-test"),
+        (CheckType::Manual, "unverified-manual"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let world = world();
+        let cases = stored(temp.path(), &world);
+        planned(&cases);
+        settle_self_reported(&cases, check_type, name, true, true);
+        assert_complete_refused(&cases, "verify", &[name, "self-reported"]);
+        assert_eq!(step_status(&cases, "verify"), StepStatus::Active);
+    }
+
+    let direct_dir = tempfile::tempdir().unwrap();
+    let direct_cases = unverified_cases(direct_dir.path());
+    planned(&direct_cases);
+    direct_cases
+        .record_check(
+            self_reported_request(CheckType::Test, "direct-claim", true, true),
+            self_reported_outcome(true),
+        )
+        .unwrap();
+    assert_complete_refused(&direct_cases, "verify", &["direct-claim", "self-reported"]);
+    assert_eq!(step_status(&direct_cases, "verify"), StepStatus::Active);
+
+    direct_cases
+        .record_check(
+            self_reported_request(CheckType::Review, "direct-review", true, true),
+            self_reported_outcome(true),
+        )
+        .unwrap();
+    assert_complete_refused(
+        &direct_cases,
+        "verify",
+        &["direct-claim", "direct-review", "observed no source"],
+    );
+}
+
+#[test]
+fn step_completion_allows_current_review_and_refuses_failed_or_drifted_review() {
+    let temp = tempfile::tempdir().unwrap();
+    let world = world();
+    let cases = stored(temp.path(), &world);
+    planned(&cases);
+    settle_self_reported(&cases, CheckType::Review, "code-review", false, true);
+    assert_complete_refused(&cases, "verify", &["code-review", "did not pass"]);
+    assert_eq!(step_status(&cases, "verify"), StepStatus::Active);
+
+    settle_self_reported(&cases, CheckType::Review, "code-review", true, true);
+    assert_eq!(
+        cases.complete_step("verify", vec![]).unwrap().value.status,
+        StepStatus::Done
+    );
+
+    cases
+        .add_step(
+            "review-drift".into(),
+            "Review drift".into(),
+            StepType::Review,
+            None,
+            None,
+        )
+        .unwrap();
+    cases.start_step("review-drift").unwrap();
+    settle_self_reported(&cases, CheckType::Review, "design-review", true, true);
+    world.set_revision("r2");
+    assert_complete_refused(
+        &cases,
+        "review-drift",
+        &["design-review", "source changed since the check ran"],
+    );
+    assert_eq!(step_status(&cases, "review-drift"), StepStatus::Active);
+}
+
+#[test]
+fn step_completion_refuses_unsettled_and_settled_stale_checks() {
+    let temp = tempfile::tempdir().unwrap();
+    let pending_world = world();
+    let cases = stored(temp.path(), &pending_world);
+    planned(&cases);
+    cases
+        .admit_check(request("pending-check", "cargo test"))
+        .unwrap();
+    assert_complete_refused(
+        &cases,
+        "verify",
+        &["pending-check", "admitted but never settled"],
+    );
+    assert_eq!(step_status(&cases, "verify"), StepStatus::Active);
+
+    let stale_temp = tempfile::tempdir().unwrap();
+    let stale_world = world();
+    let stale_cases = stored(stale_temp.path(), &stale_world);
+    planned(&stale_cases);
+    admit_stale_check(&stale_cases, "stale-check");
+    assert_complete_refused(&stale_cases, "verify", &["stale-check", "settled stale"]);
+    assert_eq!(step_status(&stale_cases, "verify"), StepStatus::Active);
+}
+
+#[test]
+fn step_completion_refuses_source_drift_and_allows_owner_generation_change() {
+    for (drift, fragment) in [
+        ("source", "source changed since the check ran"),
+        ("config", "external configuration changed"),
+        ("execution", "tools the check uses"),
+        ("policy", "selection policy changed"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let drift_world = world();
+        let cases = stored(temp.path(), &drift_world);
+        planned(&cases);
+        run(
+            &cases,
+            "test",
+            "cargo test",
+            CheckExecution::Exited { code: 0 },
+        );
+        match drift {
+            "source" => drift_world.set_revision("r2"),
+            "config" => drift_world.set_config("c2"),
+            "execution" => drift_world.seen.lock().unwrap().execution = "toolchain-env-2".into(),
+            "policy" => drift_world.set_policy("p2"),
+            _ => unreachable!(),
+        }
+        assert_complete_refused(&cases, "verify", &["test", fragment]);
+        assert_eq!(step_status(&cases, "verify"), StepStatus::Active);
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let changed_world = world();
+    let cases = stored(temp.path(), &changed_world);
+    planned(&cases);
+    let admission = cases
+        .admit_check(request("test", "cargo test"))
+        .unwrap()
+        .value;
+    changed_world.set_revision("r2");
+    cases
+        .settle_check(
+            admission,
+            outcome(CheckExecution::Exited { code: 0 }, "cargo test"),
+        )
+        .unwrap();
+    assert_complete_refused(
+        &cases,
+        "verify",
+        &["test", "workspace changed while the check ran"],
+    );
+
+    let gen_temp = tempfile::tempdir().unwrap();
+    let gen_world = world();
+    let gen_cases = stored(gen_temp.path(), &gen_world);
+    planned(&gen_cases);
+    run(
+        &gen_cases,
+        "test",
+        "cargo test",
+        CheckExecution::Exited { code: 0 },
+    );
+    gen_world.set_generation(4);
+    assert_eq!(
+        gen_cases
+            .complete_step("verify", vec![])
+            .unwrap()
+            .value
+            .status,
+        StepStatus::Done
+    );
+}
+
+#[test]
+fn step_completion_refusal_names_every_outstanding_check_together() {
+    let temp = tempfile::tempdir().unwrap();
+    let world = world();
+    let cases = stored(temp.path(), &world);
+    planned(&cases);
+    admit_stale_check(&cases, "stale-check");
+    run(
+        &cases,
+        "fail-check",
+        "cargo test",
+        CheckExecution::Exited { code: 1 },
+    );
+    settle_self_reported(&cases, CheckType::Test, "unverified-check", true, true);
+
+    assert_complete_refused(
+        &cases,
+        "verify",
+        &["fail-check", "unverified-check", "stale-check"],
+    );
+    let refusal = cases.verify_step_completion("verify").unwrap_err();
+    let CompletionRefusal::Outstanding(evidence) = refusal else {
+        panic!("expected outstanding refusal, got {refusal}");
+    };
+    assert_eq!(evidence.outstanding.len(), 3);
+    assert_eq!(step_status(&cases, "verify"), StepStatus::Active);
+}
+
+#[test]
+fn step_completion_succeeds_after_recovery_on_active_and_waiting_steps() {
+    let temp = tempfile::tempdir().unwrap();
+    let world = world();
+    let cases = stored(temp.path(), &world);
+    planned(&cases);
+    run(
+        &cases,
+        "fail-check",
+        "cargo test",
+        CheckExecution::Exited { code: 1 },
+    );
+    settle_self_reported(&cases, CheckType::Test, "unverified-check", true, true);
+    assert_complete_refused(&cases, "verify", &["fail-check", "unverified-check"]);
+    run(
+        &cases,
+        "fail-check",
+        "cargo test",
+        CheckExecution::Exited { code: 0 },
+    );
+    run(
+        &cases,
+        "unverified-check",
+        "cargo test",
+        CheckExecution::Exited { code: 0 },
+    );
+    assert_eq!(
+        cases.complete_step("verify", vec![]).unwrap().value.status,
+        StepStatus::Done
+    );
+
+    cases
+        .add_step(
+            "wait-verify".into(),
+            "Waiting verification".into(),
+            StepType::Test,
+            None,
+            None,
+        )
+        .unwrap();
+    cases.start_step("wait-verify").unwrap();
+    let mut lint = request("lint", "cargo clippy");
+    lint.step_id = Some("wait-verify".into());
+    let fail_adm = cases.admit_check(lint.clone()).unwrap().value;
+    cases
+        .settle_check(
+            fail_adm,
+            outcome(CheckExecution::Exited { code: 1 }, "cargo clippy"),
+        )
+        .unwrap();
+    cases
+        .block_step("wait-verify", "waiting for lint fix".into())
+        .unwrap();
+    assert_complete_refused(&cases, "wait-verify", &["lint"]);
+    assert_eq!(step_status(&cases, "wait-verify"), StepStatus::Waiting);
+
+    let pass_adm = cases.admit_check(lint).unwrap().value;
+    cases
+        .settle_check(
+            pass_adm,
+            outcome(CheckExecution::Exited { code: 0 }, "cargo clippy"),
+        )
+        .unwrap();
+    assert_eq!(
+        cases
+            .complete_step("wait-verify", vec![])
+            .unwrap()
+            .value
+            .status,
+        StepStatus::Done
+    );
 }

@@ -7,9 +7,13 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use magistr::application::HostedWorkspace;
-use magistr_engine::native::{CallerIdentity, OwnerClient, OwnerCommand, OwnerReply, PlanCommand};
+use magistr_engine::native::{
+    CallerIdentity, CheckContract, EvidencePort, OwnerClient, OwnerCommand, OwnerReply,
+    PlanCommand, SourceFreshness, SourceObservation, SourceWitness,
+};
 use magistr_engine::{
     NativeConfig, NativeEngines, NativeReader, OwnerEndpoint, ProjectAuthority, StepType,
     TaskStatus, WriterRole,
@@ -19,6 +23,42 @@ use magistr_workspace::service::WorkspaceOpenOptions;
 
 const PROJECT: &str = "consistency";
 
+struct Fixed;
+
+impl SourceWitness for Fixed {
+    fn observation(&self) -> SourceObservation {
+        SourceObservation {
+            inputs: Vec::new(),
+            execution_digest: String::new(),
+            workspace_root: "/w".into(),
+            workspace_generation: None,
+            scheme: "fake/1".into(),
+            policy_digest: "p".into(),
+            revision: "r1".into(),
+            source_digest: "r1".into(),
+            config_digest: "c".into(),
+            consistency: "optimistic".into(),
+            captured_at_ms: 0,
+        }
+    }
+
+    fn validate(&self) -> Result<SourceFreshness, String> {
+        Ok(SourceFreshness::Unchanged)
+    }
+}
+
+struct Evidence;
+
+impl EvidencePort for Evidence {
+    fn observe(&self) -> Result<Box<dyn SourceWitness>, String> {
+        Ok(Box::new(Fixed))
+    }
+
+    fn required_checks(&self) -> Result<Vec<CheckContract>, String> {
+        Ok(Vec::new())
+    }
+}
+
 /// A store under a tempdir is too deep for `sun_path`: the endpoint lands
 /// in the runtime directory, and `/tmp` always fits.
 fn config(tmp: &tempfile::TempDir) -> NativeConfig {
@@ -27,6 +67,7 @@ fn config(tmp: &tempfile::TempDir) -> NativeConfig {
     NativeConfig::from_lookup(root, |_| None)
         .with_data_dir(tmp.path().join("data"))
         .with_runtime_dir("/tmp")
+        .with_evidence(Arc::new(Evidence))
 }
 
 fn admit(cfg: &NativeConfig, role: WriterRole) -> io::Result<ProjectAuthority> {

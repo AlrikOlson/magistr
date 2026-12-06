@@ -57,7 +57,11 @@ instead of replacing the execution plan with Markdown.
 Announce `magistr_set_phase(phase: "execute")`. Continue an already active step
 without calling `start_step` again. For the next pending step, call `start_step`,
 implement its bounded change, record significant progress with `record_progress`,
-and close it with `finish_step` and artifact references. Keep only one step
+and close it with `finish_step` and artifact references (`finish_step` refuses
+when the latest result of any required check recorded on that step failed, is
+unverified except for a passing `review` check whose source is still unchanged,
+unsettled, or no longer matches the current source, naming each check; steps
+with no required checks are unaffected). Keep only one step
 active and do not restart completed steps. Record evidence-backed findings with
 `decision_record` during research, implementation, and verification: what was
 learned, what it changes, and the next useful check. Follow the shared runtime's
@@ -90,10 +94,15 @@ for delegation; the coordinating session owns shared run state and file scope.
    affected checks once to retry recording. If recording still fails, preserve
    the checkpoint and report the blocker; never repeatedly rerun green checks
    without recording or close the task anyway.
-3. Complete verification with artifact and check references. Complete the task
-   using `plan_complete_task` with its real `step:<verification-id>` run
-   reference. Record discoveries as `idea` unless the user authorized another
-   status. Update descriptions if the delivered scope changed.
+3. Finish verification with `finish_step`, artifact references, and check
+   references (`finish_step` refuses when the latest result of any required
+   check recorded on that step failed, is unverified except for a passing
+   `review` check whose source is still unchanged, unsettled, or no longer
+   matches the current source, naming each check; steps with no required checks
+   are unaffected). Complete the task using `plan_complete_task` with its real
+   `step:<verification-id>` run reference. Record discoveries as `idea` unless
+   the user authorized another status. Update descriptions if the delivered
+   scope changed.
 4. Record the final synthesis with `decision_record`, linking the findings
    and checks used and stating any remaining uncertainty. Finalize with
    `run_finish`. Inspect both responses; any refusal leaves the iteration incomplete.

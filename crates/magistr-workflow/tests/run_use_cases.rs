@@ -164,7 +164,9 @@ async fn ordinary_completion_keeps_failed_required_checks_as_warnings() {
     failed.exit_code = Some(7);
     failed.execution = CheckExecution::Exited { code: 7 };
     cases.record_check(request(), failed).unwrap();
-    cases.complete_step("verify", vec![]).unwrap();
+    let refusal = cases.complete_step("verify", vec![]).unwrap_err();
+    assert_eq!(refusal.kind(), "required_checks_outstanding");
+    assert!(refusal.message().contains("test"), "{refusal}");
     let service = RunService::from_use_cases(cases.clone());
     let report = service
         .run_finish(Parameters(RunArgs {
@@ -178,8 +180,11 @@ async fn ordinary_completion_keeps_failed_required_checks_as_warnings() {
     assert_eq!(
         report["value"],
         json!({ "status": "finished", "summary": null,
-        "steps": { "total": 1, "done": 1 }, "artifacts_count": 0,
-        "run_artifacts": [], "warnings": ["required checks failed: test (step: verify)"],
+        "steps": { "total": 1, "done": 0 }, "artifacts_count": 0,
+        "run_artifacts": [], "warnings": [
+            "1 step(s) not completed: verify",
+            "required checks failed: test (step: verify)"
+        ],
         "recovered_failures": [], "outstanding_failures": ["test (step: verify)"] })
     );
     let restored = stored(temp.path());
@@ -230,7 +235,9 @@ async fn late_async_result_after_peer_rollover_is_returned_intact() {
         settling.settle_check(admission, result).unwrap()
     });
     ready.await.unwrap();
-    peer.complete_step("verify", vec![]).unwrap();
+    let refusal = peer.complete_step("verify", vec![]).unwrap_err();
+    assert_eq!(refusal.kind(), "required_checks_outstanding");
+    assert!(refusal.message().contains("test"), "{refusal}");
     peer.finalize(vec![], None).unwrap();
     planned(&peer);
     assert_ne!(peer.admit_step(None).unwrap().run_id, admitted_run);
@@ -642,4 +649,247 @@ fn a_reset_run_cannot_be_replaced_by_a_stale_track_selection() {
     let actual = stored(temp.path()).snapshot().unwrap();
     assert_eq!(actual.run_id, run);
     assert_eq!(actual.steps.len(), 1);
+}
+
+struct FixedWitness(String);
+
+impl magistr_workflow::run::application::SourceWitness for FixedWitness {
+    fn observation(&self) -> magistr_workflow::run::application::SourceObservation {
+        magistr_workflow::run::application::SourceObservation {
+            inputs: Vec::new(),
+            execution_digest: "exec-1".into(),
+            workspace_root: self.0.clone(),
+            workspace_generation: None,
+            scheme: "fake/1".into(),
+            policy_digest: "p".into(),
+            revision: "r1".into(),
+            source_digest: "r1".into(),
+            config_digest: "c".into(),
+            consistency: "optimistic".into(),
+            captured_at_ms: 0,
+        }
+    }
+
+    fn validate(&self) -> Result<magistr_workflow::run::application::SourceFreshness, String> {
+        Ok(magistr_workflow::run::application::SourceFreshness::Unchanged)
+    }
+}
+
+struct FixedEvidence(std::path::PathBuf);
+
+impl magistr_workflow::run::application::EvidencePort for FixedEvidence {
+    fn observe(
+        &self,
+    ) -> Result<Box<dyn magistr_workflow::run::application::SourceWitness>, String> {
+        Ok(Box::new(FixedWitness(
+            self.0.to_string_lossy().into_owned(),
+        )))
+    }
+
+    fn required_checks(
+        &self,
+    ) -> Result<Vec<magistr_workflow::run::application::CheckContract>, String> {
+        Ok(Vec::new())
+    }
+}
+
+#[derive(Clone)]
+struct UiTestClient;
+
+impl rmcp::ClientHandler for UiTestClient {
+    fn get_info(&self) -> rmcp::model::ClientConfig {
+        let mut ext = rmcp::model::ExtensionCapabilities::new();
+        ext.insert(
+            magistr_workflow::mcp::AppViews::EXTENSION_ID.to_string(),
+            rmcp::model::JsonObject::new(),
+        );
+        let mut info = rmcp::model::ClientConfig::default();
+        info.capabilities = rmcp::model::ClientCapabilities::builder()
+            .enable_extensions_with(ext)
+            .build();
+        info
+    }
+}
+
+async fn spawn_run_service(
+    cases: RunUseCases,
+) -> (
+    rmcp::service::RunningService<rmcp::RoleClient, UiTestClient>,
+    tokio::task::JoinHandle<()>,
+) {
+    use rmcp::ServiceExt;
+    let service = RunService::from_use_cases(cases);
+    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+    let handle = tokio::spawn(async move {
+        let running = service.serve(server_io).await.expect("serve RunService");
+        let _ = running.waiting().await;
+    });
+    let client = UiTestClient.serve(client_io).await.expect("connect client");
+    (client, handle)
+}
+
+async fn call_run_tool(
+    peer: &rmcp::service::Peer<rmcp::RoleClient>,
+    name: &str,
+    args: Value,
+) -> rmcp::model::CallToolResult {
+    peer.call_tool(
+        rmcp::model::CallToolRequestParams::new(name.to_owned())
+            .with_arguments(args.as_object().cloned().expect("object arguments")),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{name} transport error: {error:?}"))
+}
+
+fn assert_finish_refused(
+    result: &rmcp::model::CallToolResult,
+    cases: &RunUseCases,
+    step_id: &str,
+    fragments: &[&str],
+) {
+    assert_eq!(
+        result.is_error,
+        Some(true),
+        "expected MCP refusal: {result:?}"
+    );
+    assert!(
+        result.meta.is_none(),
+        "refused finish_step must emit no receipt: {:?}",
+        result.meta
+    );
+    let sc = result
+        .structured_content
+        .as_ref()
+        .expect("structured error content");
+    assert_eq!(sc["error_kind"], "required_checks_outstanding");
+    let message = sc["message"].as_str().expect("error message");
+    for fragment in fragments {
+        assert!(
+            message.contains(fragment),
+            "missing `{fragment}` in: {message}"
+        );
+    }
+    let step = cases
+        .snapshot()
+        .unwrap()
+        .steps
+        .into_iter()
+        .find(|s| s.id == step_id)
+        .expect("step present");
+    assert_eq!(
+        step.status,
+        magistr_workflow::run::domain::step::StepStatus::Active
+    );
+}
+
+#[tokio::test]
+async fn mcp_finish_step_refuses_failed_and_unverified_checks_without_receipt_and_allows_recovery_or_review()
+ {
+    use magistr_workflow::mcp::AppViews;
+    use magistr_workflow::run::domain::step::StepStatus;
+
+    let temp = tempfile::tempdir().unwrap();
+    let persistence = Persistence::new(&PersistenceConfig {
+        enabled: true,
+        data_dir: temp.path().into(),
+    });
+    let cases = RunUseCases::new(Arc::new(Mutex::new(
+        RunEngine::new("project".into()).with_persistence(persistence),
+    )))
+    .with_evidence(Arc::new(FixedEvidence(temp.path().to_path_buf())));
+    planned(&cases);
+    let (client, handle) = spawn_run_service(cases.clone()).await;
+    let peer = client.peer();
+
+    call_run_tool(
+        peer,
+        "check_step",
+        json!({
+            "step_id": "verify", "type": "test", "name": "unit",
+            "command": "exit 1", "required": true
+        }),
+    )
+    .await;
+    let failed = call_run_tool(peer, "finish_step", json!({ "step_id": "verify" })).await;
+    assert_finish_refused(&failed, &cases, "verify", &["unit"]);
+
+    call_run_tool(
+        peer,
+        "check_step",
+        json!({
+            "step_id": "verify", "type": "test", "name": "claim",
+            "passed": true, "required": true
+        }),
+    )
+    .await;
+    let unverified = call_run_tool(peer, "finish_step", json!({ "step_id": "verify" })).await;
+    assert_finish_refused(
+        &unverified,
+        &cases,
+        "verify",
+        &["unit", "claim", "self-reported"],
+    );
+
+    for name in ["unit", "claim"] {
+        call_run_tool(
+            peer,
+            "check_step",
+            json!({
+                "step_id": "verify", "type": "test", "name": name,
+                "command": "exit 0", "required": true
+            }),
+        )
+        .await;
+    }
+    let verified = call_run_tool(peer, "finish_step", json!({ "step_id": "verify" })).await;
+    assert_ne!(
+        verified.is_error,
+        Some(true),
+        "unexpected error: {verified:?}"
+    );
+    assert!(
+        verified
+            .meta
+            .as_ref()
+            .and_then(|m| m.get(AppViews::STEP_RECEIPT_META_KEY))
+            .is_some()
+    );
+    assert_eq!(cases.snapshot().unwrap().steps[0].status, StepStatus::Done);
+
+    cases
+        .add_step(
+            "review".into(),
+            "Review".into(),
+            StepType::Review,
+            None,
+            None,
+        )
+        .unwrap();
+    cases.start_step("review").unwrap();
+    call_run_tool(
+        peer,
+        "check_step",
+        json!({
+            "step_id": "review", "type": "review", "name": "code-review",
+            "passed": true, "required": true
+        }),
+    )
+    .await;
+    let reviewed = call_run_tool(peer, "finish_step", json!({ "step_id": "review" })).await;
+    assert_ne!(
+        reviewed.is_error,
+        Some(true),
+        "unexpected error: {reviewed:?}"
+    );
+    assert!(
+        reviewed
+            .meta
+            .as_ref()
+            .and_then(|m| m.get(AppViews::STEP_RECEIPT_META_KEY))
+            .is_some()
+    );
+    assert_eq!(cases.snapshot().unwrap().steps[1].status, StepStatus::Done);
+
+    let _ = client.cancel().await;
+    handle.abort();
 }

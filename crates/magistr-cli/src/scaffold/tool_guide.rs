@@ -44,8 +44,11 @@ Keep run steps in `arrange_steps` and the plan in native state. Respect the proj
 Set `verification: "focused"` when opening a run for a bounded change.
 Run relevant formatting, crate and interface checks through `check_step` with
 `command`, or a named `magistr_check`. A full suite requires an explicit request
-or a stated cross-cutting risk. Inspect actual results before `finish_step`,
-then use `run_finish` to finish the run. Setup never authorizes implementation.
+or a stated cross-cutting risk. `finish_step` refuses when any required check
+recorded on the step failed, is unverified (except a passing review check), or
+no longer matches the current source (steps with no required checks are
+unaffected). Inspect actual results before `finish_step`, then use `run_finish`
+to finish the run. Setup never authorizes implementation.
 
 "#,
     );

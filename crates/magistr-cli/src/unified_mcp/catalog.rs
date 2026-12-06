@@ -100,7 +100,7 @@ pub(crate) const DIRECT: &[(&str, &str, &str)] = &[
     (
         "finish_step",
         "finish_step",
-        "Finish a step after its required checks pass.",
+        "Finish a step after its recorded required checks pass on the current source.",
     ),
 ];
 

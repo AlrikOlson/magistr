@@ -214,9 +214,11 @@ fn native_completion_refuses_without_evidence_while_phase_admission_and_finaliza
     assert_eq!(guard.checks_recorded, 1);
     assert!(guard.phase_block("done").is_none());
 
-    engines
+    let refused = engines
         .finish_step("fixture-verify", vec![])
-        .expect("complete the step with its failed check retained");
+        .expect_err("refuse completing a step while a required check failed");
+    assert_eq!(refused.kind(), "required_checks_outstanding");
+    assert!(refused.message().contains("test"), "{refused}");
     let report = engines
         .run_finish(vec![], Some("Characterization only".into()))
         .expect("finalize");

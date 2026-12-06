@@ -295,6 +295,22 @@ fn admit_check_result(
 fn compaction_keeps_a_check_result_for_recovery_and_its_saved_goal() {
     use magistr_engine::native::{CheckExecution, NativeConfig, ProjectAuthority, WriterRole};
     let (dir, spec) = setup_project("- [ ] item\n");
+    std::fs::write(dir.path().join(".gitignore"), ".magistr/loop-state.json\n").unwrap();
+    for args in [
+        &["add", ".gitignore"][..],
+        &["commit", "-m", "ignore loop state"][..],
+    ] {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     // The store stands beside the project, as a host keeps it: inside the
     // project it would be source the evidence reads, and Windows refuses to
     // read the lock file its live owner holds.

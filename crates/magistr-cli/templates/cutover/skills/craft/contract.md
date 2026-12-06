@@ -53,7 +53,11 @@ public release from package versions, tags or release tooling.
 - Steps have the types `research`, `implement`, `test`, `review`, `config` and
   `docs`. Add only missing steps with `arrange_steps`. Keep one step active:
   `start_step`, `record_progress` for each material action, `finish_step` with
-  its results. Never restart a finished step.
+  its results. `finish_step` refuses when the latest result of any required
+  check recorded on the step failed, is unverified (except a passing `review`
+  check, which still requires the source to stay unchanged), unsettled, or no
+  longer matches the current source, naming each check; steps with no required
+  checks are unaffected. Never restart a finished step.
 - A dirty checkout alone does not mean work is unfinished. Preserve unrelated
   edits.
 
@@ -67,7 +71,8 @@ public release from package versions, tags or release tooling.
 - Run checks through `check_step` with the real `command` and type (`test`,
   `lint`, `typecheck`, `build`, `review`, `manual`), or a named
   `magistr_check`. The server runs the command; never record `passed: true`
-  yourself or pipe a check through `tail`, `head` or `grep`.
+  yourself for command checks or pipe a check through `tail`, `head` or `grep`,
+  and pass `required: false` only for optional checks.
 - Set `inputs` to every file and dependency a bounded command reads; omit it
   when the full set is unknown. A matching check result can be reused for up to
   24 hours while source, command, configuration, tools and environment match;
