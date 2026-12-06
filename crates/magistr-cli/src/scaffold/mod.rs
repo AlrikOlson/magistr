@@ -23,7 +23,7 @@ pub mod workspace_toml;
 
 mod admin_operation;
 mod admin_service;
-mod antigravity_emitter;
+pub(crate) mod antigravity_emitter;
 mod apply_failure;
 mod apply_outcome;
 mod apply_receipt;

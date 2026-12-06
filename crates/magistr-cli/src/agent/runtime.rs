@@ -158,6 +158,11 @@ fn non_empty_env_path(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Locate Antigravity's `agy` CLI on `PATH` or its per-user install locations.
+pub(crate) fn find_antigravity_binary() -> Option<PathBuf> {
+    find_runtime_binary(ANTIGRAVITY_BINARY)
+}
+
 /// Locate an agent runtime binary on `PATH`, falling back to Antigravity's
 /// per-user install locations when resolving `agy`.
 fn find_runtime_binary(name: &str) -> Option<PathBuf> {

@@ -186,6 +186,46 @@ pub(crate) fn print_plan_plain(plan: &scaffold::ChangePlan, heading: &str, foote
     }
 }
 
+/// Resolved existing-project and agent state for `magistr init`.
+pub(super) struct InitAgentsResolution {
+    pub has_existing_project: bool,
+    pub had_agents: Vec<String>,
+    pub effective_agents: Vec<String>,
+}
+
+/// Resolve the effective agent selection for `magistr init`.
+///
+/// On a project that already has `.magistr/project.json` and existing agent
+/// setups, preserve those existing agents and append any newly requested ones
+/// (deduplicated) so running `magistr init --agent antigravity` adds
+/// Antigravity alongside existing hosts instead of dropping them. On a fresh
+/// directory, honor the explicit `--agent` list verbatim.
+pub(super) fn resolve_init_agents(
+    dir: &std::path::Path,
+    requested: &[String],
+) -> InitAgentsResolution {
+    let has_existing_project = crate::paths::project_json(dir)
+        .ok()
+        .is_some_and(|path| path.is_file());
+    let had_agents = scaffold::agents_present(dir);
+    let effective_agents = if !has_existing_project || had_agents.is_empty() {
+        requested.to_vec()
+    } else {
+        let mut resolved = had_agents.clone();
+        for agent in requested {
+            if !resolved.contains(agent) {
+                resolved.push(agent.clone());
+            }
+        }
+        resolved
+    };
+    InitAgentsResolution {
+        has_existing_project,
+        had_agents,
+        effective_agents,
+    }
+}
+
 mod cmd_init_check;
 mod cmd_init_dry_run;
 mod cmd_init_interview;

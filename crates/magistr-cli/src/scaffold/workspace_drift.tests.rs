@@ -88,3 +88,56 @@ fn workspace_without_project_json_warns_instead_of_guessing() {
             .contains("project.json")
     );
 }
+
+#[test]
+fn scaffold_seeds_workspace_toml_from_existing_project_json_without_drift() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    std::fs::create_dir_all(dir.join(".magistr")).expect("mkdir");
+    // Simulate a Rust checkout whose .magistr/project.json was customized with
+    // custom_checks and a non-Rust formatter command.
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("Cargo.toml");
+    let config = serde_json::json!({
+        "project": {"name": "demo", "description": "Demo", "type": "application"},
+        "stack": {"language": "swift", "framework": "none", "package_manager": "swiftpm",
+                  "test_framework": "swift-testing", "linter": "swiftlint", "formatter": "swift-format"},
+        "checks": {"check": "scripts/check.sh", "test": "scripts/test.sh", "lint": "scripts/lint.sh"},
+        "format": {"command": "swift format format --in-place {file}", "extensions": ["swift"]},
+        "state_prefix": "demo",
+        "reference_repos": [],
+        "testing": {"companion_pattern": "{name}Tests.{ext}", "test_dir": "Tests/"},
+        "custom_checks": [
+            {"name": "slow-verify", "command": "scripts/test-slow.sh Verify", "required": false}
+        ]
+    });
+    std::fs::write(dir.join(".magistr/project.json"), config.to_string()).expect("project.json");
+
+    let stack = crate::detect::detect_stack(dir).expect("detect");
+    crate::scaffold::pipeline::ScaffoldPipeline::headless(stack)
+        .with_agents(&["antigravity".to_owned()])
+        .generate(dir)
+        .expect("generate");
+
+    assert_eq!(workspace_drift(dir), Some(vec![]));
+    let check = doctor_check(dir);
+    assert_eq!(check.status, CheckStatus::Pass, "{:?}", check.detail);
+
+    // A human-customized [commands] table is never overwritten on re-generate.
+    let custom_toml =
+        "[commands]\n\"test\" = \"cargo nextest run\"\n\n[edit]\nconfirm_mode = \"token\"\n";
+    std::fs::write(dir.join(".magistr/workspace.toml"), custom_toml).expect("custom toml");
+    crate::scaffold::pipeline::ScaffoldPipeline::headless(
+        crate::detect::detect_stack(dir).expect("detect"),
+    )
+    .with_agents(&["antigravity".to_owned()])
+    .generate(dir)
+    .expect("re-generate");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".magistr/workspace.toml")).unwrap(),
+        custom_toml
+    );
+}

@@ -23,16 +23,7 @@ pub async fn cmd_doctor(dir: &std::path::Path, renderer: &dyn OutputRenderer) ->
         },
         detail: connection.err().map(|error| format!("{error:#}")),
     });
-    for agent in ["codex", "claude"] {
-        if selected.iter().any(|selected| selected == agent) {
-            checks.push(lint::doctor::DoctorCheck {
-                name: agent,
-                description: format!("{agent} installation"),
-                status: if which::which(agent).is_ok() { lint::doctor::CheckStatus::Pass } else { lint::doctor::CheckStatus::Warn },
-                detail: which::which(agent).err().map(|_| format!("Install {agent}, then open this project. Project files are already configured.")),
-            });
-        }
-    }
+    checks.extend(agent_checks(&dir, &selected));
     match crate::scaffold::repair::plan(&dir) {
         Ok(plan) => checks.push(lint::doctor::DoctorCheck {
             name: "setup-files",
@@ -130,4 +121,98 @@ pub async fn cmd_doctor(dir: &std::path::Path, renderer: &dyn OutputRenderer) ->
     }
 
     Ok(())
+}
+
+/// Agent binary and plugin checks reported by `magistr doctor`.
+pub(crate) fn agent_checks(
+    dir: &std::path::Path,
+    selected: &[String],
+) -> Vec<lint::doctor::DoctorCheck> {
+    let mut checks = Vec::new();
+    for agent in ["codex", "claude"] {
+        if selected.iter().any(|selected| selected == agent) {
+            checks.push(lint::doctor::DoctorCheck {
+                name: agent,
+                description: format!("{agent} installation"),
+                status: if which::which(agent).is_ok() {
+                    lint::doctor::CheckStatus::Pass
+                } else {
+                    lint::doctor::CheckStatus::Warn
+                },
+                detail: which::which(agent).err().map(|_| {
+                    format!(
+                        "Install {agent}, then open this project. Project files are already configured."
+                    )
+                }),
+            });
+        }
+    }
+    if selected.iter().any(|selected| selected == "antigravity") {
+        let installed = crate::agent::runtime::find_antigravity_binary().is_some();
+        checks.push(lint::doctor::DoctorCheck {
+            name: "antigravity",
+            description: "antigravity installation".into(),
+            status: if installed {
+                lint::doctor::CheckStatus::Pass
+            } else {
+                lint::doctor::CheckStatus::Warn
+            },
+            detail: (!installed).then(|| {
+                "Install Antigravity (agy), then open this project. Project files are already configured."
+                    .into()
+            }),
+        });
+        checks.push(crate::scaffold::antigravity_emitter::doctor_check(dir));
+    }
+    checks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lint::doctor::CheckStatus;
+
+    #[test]
+    fn agent_checks_include_antigravity_and_flag_duplicate_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        crate::scaffold::pipeline::ScaffoldPipeline::headless(crate::types::Stack::default())
+            .with_agents(&["antigravity".into()])
+            .generate(dir)
+            .unwrap();
+
+        let selected = crate::scaffold::agents_present(dir);
+        assert!(selected.contains(&"antigravity".to_owned()), "{selected:?}");
+
+        let checks = agent_checks(dir, &selected);
+        assert!(checks.iter().any(|c| c.name == "antigravity"));
+        let plugin = checks
+            .iter()
+            .find(|c| c.name == "antigravity-plugin")
+            .expect("antigravity-plugin row");
+        assert_eq!(plugin.status, CheckStatus::Pass, "{:?}", plugin.detail);
+
+        let dup = dir.join(".agents/plugins/magistr-dup");
+        std::fs::create_dir_all(&dup).unwrap();
+        std::fs::write(
+            dup.join("mcp_config.json"),
+            "{\"mcpServers\":{\"magistr\":{\"command\":\"magistr\",\"args\":[\"mcp\",\"--dir\",\".\"]}}}\n",
+        )
+        .unwrap();
+        let warned = agent_checks(dir, &selected);
+        let dup_plugin = warned
+            .iter()
+            .find(|c| c.name == "antigravity-plugin")
+            .expect("antigravity-plugin row");
+        assert_eq!(dup_plugin.status, CheckStatus::Warn);
+        assert!(
+            dup_plugin
+                .detail
+                .as_deref()
+                .unwrap_or("")
+                .contains(".agents/plugins/magistr-dup"),
+            "{:?}",
+            dup_plugin.detail
+        );
+    }
 }

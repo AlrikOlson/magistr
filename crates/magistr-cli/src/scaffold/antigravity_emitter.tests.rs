@@ -686,3 +686,109 @@ fn claude_and_codex_init_without_antigravity_emits_no_plugin_dir() {
         assert!(!present.contains(&"antigravity".to_owned()), "{present:?}");
     }
 }
+
+#[test]
+fn doctor_check_validates_plugin_and_flags_duplicate_magistr_plugins() {
+    use magistr_core::detection::lint::CheckStatus;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    init_antigravity(dir);
+
+    let pass = doctor_check(dir);
+    assert_eq!(pass.name, "antigravity-plugin");
+    assert_eq!(pass.status, CheckStatus::Pass, "{:?}", pass.detail);
+    assert!(duplicate_magistr_plugins(dir).is_empty());
+
+    // Unrelated sibling plugin launching another tool is ignored.
+    let other_dir = dir.join(".agents/plugins/other-tool");
+    std::fs::create_dir_all(&other_dir).expect("mkdir other-tool");
+    std::fs::write(other_dir.join("plugin.json"), "{\"name\":\"other-tool\"}\n").unwrap();
+    std::fs::write(
+        other_dir.join("mcp_config.json"),
+        "{\"mcpServers\":{\"other\":{\"command\":\"node\",\"args\":[\"server.js\"]}}}\n",
+    )
+    .unwrap();
+    assert!(duplicate_magistr_plugins(dir).is_empty());
+    assert_eq!(doctor_check(dir).status, CheckStatus::Pass);
+
+    // Sibling plugin launching magistr mcp triggers a warning naming it.
+    let dup_dir = dir.join(".agents/plugins/magistr-viralviz");
+    std::fs::create_dir_all(&dup_dir).expect("mkdir dup");
+    std::fs::write(
+        dup_dir.join("plugin.json"),
+        "{\"name\":\"magistr-viralviz\"}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dup_dir.join("mcp_config.json"),
+        "{\"mcpServers\":{\"magistr\":{\"command\":\"C:/tools/magistr/bin/magistr.exe\",\"args\":[\"mcp\",\"--dir\",\".\"]}}}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        duplicate_magistr_plugins(dir),
+        vec![".agents/plugins/magistr-viralviz".to_owned()]
+    );
+    let warn = doctor_check(dir);
+    assert_eq!(warn.status, CheckStatus::Warn);
+    assert!(
+        warn.detail
+            .as_deref()
+            .unwrap_or("")
+            .contains(".agents/plugins/magistr-viralviz"),
+        "{:?}",
+        warn.detail
+    );
+
+    // Non-object JSON fails the check.
+    std::fs::write(dir.join(".agents/plugins/magistr/plugin.json"), "[]\n")
+        .expect("non-object plugin.json");
+    let non_obj = doctor_check(dir);
+    assert_eq!(non_obj.status, CheckStatus::Fail);
+    assert!(
+        non_obj
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("plugin.json"),
+        "{:?}",
+        non_obj.detail
+    );
+
+    // Missing file fails the check with Missing detail.
+    std::fs::remove_file(dir.join(".agents/plugins/magistr/plugin.json"))
+        .expect("remove plugin.json");
+    let missing = doctor_check(dir);
+    assert_eq!(missing.status, CheckStatus::Fail);
+    assert!(
+        missing
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("Missing `.agents/plugins/magistr/plugin.json`"),
+        "{:?}",
+        missing.detail
+    );
+
+    // Restore valid plugin.json; malformed mcp_config.json fails the check.
+    std::fs::write(
+        dir.join(".agents/plugins/magistr/plugin.json"),
+        "{\"name\":\"magistr\"}\n",
+    )
+    .expect("restore plugin.json");
+    std::fs::write(
+        dir.join(".agents/plugins/magistr/mcp_config.json"),
+        "{not json",
+    )
+    .expect("corrupt mcp_config");
+    let fail = doctor_check(dir);
+    assert_eq!(fail.status, CheckStatus::Fail);
+    assert!(
+        fail.detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("mcp_config.json"),
+        "{:?}",
+        fail.detail
+    );
+}

@@ -110,3 +110,110 @@ fn plan_detail_decides_whether_an_overwrite_carries_its_diff() {
     assert_eq!(full["summary"]["overwrite"], 1);
     assert_eq!(summary["summary"], full["summary"]);
 }
+
+#[test]
+fn resolve_init_agents_preserves_existing_agents_on_existing_project_and_honors_fresh_choices() {
+    let fresh = tempfile::TempDir::new().unwrap();
+    let fresh_res = resolve_init_agents(fresh.path(), &["antigravity".into()]);
+    assert!(!fresh_res.has_existing_project);
+    assert_eq!(fresh_res.effective_agents, vec!["antigravity".to_owned()]);
+
+    let existing = tempfile::TempDir::new().unwrap();
+    let dir = existing.path();
+    scaffold::pipeline::ScaffoldPipeline::headless(crate::types::Stack::default())
+        .with_agents(&["codex".into(), "claude".into()])
+        .generate(dir)
+        .unwrap();
+
+    let keep_only = resolve_init_agents(dir, &[]);
+    assert!(keep_only.has_existing_project);
+    assert_eq!(
+        keep_only.effective_agents,
+        vec!["codex".to_owned(), "claude".to_owned()]
+    );
+    assert_eq!(
+        resolve_init_agents(dir, &["antigravity".into()]).effective_agents,
+        vec![
+            "codex".to_owned(),
+            "claude".to_owned(),
+            "antigravity".to_owned(),
+        ]
+    );
+    assert_eq!(
+        resolve_init_agents(dir, &["claude".into(), "antigravity".into()]).effective_agents,
+        vec![
+            "codex".to_owned(),
+            "claude".to_owned(),
+            "antigravity".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn dry_run_on_existing_project_is_read_only_and_succeeds() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path();
+    let inputs = crate::config::inputs::ProjectInputs::from_lookup(dir, |_| None);
+    scaffold::pipeline::ScaffoldPipeline::headless(crate::types::Stack::default())
+        .with_inputs(&inputs)
+        .with_agents(&["codex".into(), "claude".into()])
+        .generate(dir)
+        .unwrap();
+
+    cmd_init_dry_run(
+        dir,
+        &crate::output::SilentRenderer::new(),
+        &["antigravity".into()],
+        &inputs,
+    )
+    .expect("dry run succeeds");
+    assert!(
+        !dir.join(".agents/plugins/magistr").exists(),
+        "dry run must not write plugin files"
+    );
+}
+
+#[test]
+fn interview_skips_prompts_for_existing_agent_flag_and_preserves_tty_choices() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let dir = tmp.path();
+    let inputs = crate::config::inputs::ProjectInputs::from_lookup(dir, |_| None);
+    scaffold::pipeline::ScaffoldPipeline::headless(crate::types::Stack::default())
+        .with_inputs(&inputs)
+        .with_agents(&["codex".into(), "claude".into()])
+        .generate(dir)
+        .unwrap();
+
+    // Existing project + --agent antigravity + yes=false skips the 5-step interview
+    // (consumes zero bytes from stdin) and preserves codex+claude alongside antigravity.
+    let mut empty = std::io::Cursor::new(Vec::<u8>::new());
+    let (_, added_pipeline) = cmd_init_interview::build_pipeline_with_reader(
+        dir,
+        false,
+        &["antigravity".into()],
+        &inputs,
+        &mut empty,
+    )
+    .expect("skip interview result")
+    .expect("pipeline");
+    assert_eq!(
+        added_pipeline.selections.selected_agents,
+        vec![
+            "codex".to_owned(),
+            "claude".to_owned(),
+            "antigravity".to_owned(),
+        ]
+    );
+
+    // Interactive re-init without --agent keeps the user's interview selection
+    // instead of overwriting it with agents_present(&dir).
+    let mut tty_answers = std::io::Cursor::new(b"\n\n\n1,2,4\n\n\n\n".to_vec());
+    let (_, interactive_pipeline) =
+        cmd_init_interview::build_pipeline_with_reader(dir, false, &[], &inputs, &mut tty_answers)
+            .expect("interactive result")
+            .expect("pipeline");
+    assert_eq!(
+        interactive_pipeline.selections.selected_agents,
+        vec!["cursor".to_owned()]
+    );
+}

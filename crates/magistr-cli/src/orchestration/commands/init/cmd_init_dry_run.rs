@@ -17,9 +17,10 @@ pub fn cmd_init_dry_run(
         .suggest()?;
 
     let stack = detect::detect_stack(&dir).suggest()?;
+    let resolved = resolve_init_agents(&dir, agents);
     let pipeline = scaffold::pipeline::ScaffoldPipeline::headless(stack)
         .with_inputs(inputs)
-        .with_agents(agents);
+        .with_agents(&resolved.effective_agents);
     let preview = pipeline.preview(&dir).suggest()?;
 
     if renderer.is_machine_readable() {

@@ -60,12 +60,13 @@ impl SetupPlan {
         // Existing project settings remain the authority for generated instructions.
         // Re-detection must not advertise preset commands while preserving different configured checks.
         let mut max_timeout = magistr_engine::native::CheckOptions::DEFAULT_TIMEOUT_SECS;
-        if let Some(config) =
-            crate::config::read_project_settings(&crate::paths::project_json(dir)?)?
-        {
-            vars.insert("check_cmd".into(), config.checks.check);
-            vars.insert("test_cmd".into(), config.checks.test);
-            vars.insert("lint_cmd".into(), config.checks.lint);
+        let existing_project =
+            crate::config::read_project_settings(&crate::paths::project_json(dir)?)?;
+        if let Some(config) = &existing_project {
+            vars.insert("check_cmd".into(), config.checks.check.clone());
+            vars.insert("test_cmd".into(), config.checks.test.clone());
+            vars.insert("lint_cmd".into(), config.checks.lint.clone());
+            vars.insert("format_cmd".into(), config.format.command.clone());
             max_timeout = config
                 .verification
                 .checks
@@ -144,7 +145,8 @@ impl SetupPlan {
             plan.files.push(super::mcp_json_change(dir, &vars)?);
         }
         plan.files.push(super::gitignore_change(dir, &vars));
-        plan.files.extend(workspace_change(dir, &vars));
+        plan.files
+            .extend(workspace_change(dir, &vars, existing_project.as_ref()));
         plan.files.extend(super::legacy_rule_removals(dir));
         plan.files.extend(codex);
         super::project_upgrade::ProjectUpgrade::include(dir, &mut plan)?;
@@ -273,8 +275,15 @@ fn with_managed_section(change: &mut PlannedChange, render: impl FnOnce(&str) ->
 /// The `.magistr/workspace.toml` seed as a planned change: none when the checks seed
 /// nothing, unchanged when the file already says everything, otherwise the
 /// body seeding writes.
-fn workspace_change(dir: &Path, vars: &HashMap<String, String>) -> Option<PlannedChange> {
-    let seed = super::WorkspaceSeed::from_template_vars(vars);
+fn workspace_change(
+    dir: &Path,
+    vars: &HashMap<String, String>,
+    existing_project: Option<&magistr_core::types::ProjectConfig>,
+) -> Option<PlannedChange> {
+    let seed = match existing_project {
+        Some(config) => super::WorkspaceSeed::from_project_config(config),
+        None => super::WorkspaceSeed::from_template_vars(vars),
+    };
     if seed.is_empty() {
         return None;
     }
