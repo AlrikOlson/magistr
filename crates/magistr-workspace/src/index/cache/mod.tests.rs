@@ -289,3 +289,166 @@ fn native_lock_rejects_symlinks_to_durable_state() {
     assert!(IndexCache::open(dir.path(), "WAL").is_err());
     assert_eq!(std::fs::read(&durable).unwrap(), b"durable state");
 }
+
+fn sample_symbols(path: &str, names: &[&str]) -> IndexedFile {
+    IndexedFile {
+        path: path.to_owned(),
+        language: Some("rust".to_owned()),
+        size: 21,
+        mtime_ms: 100,
+        mode: 0o644,
+        content_hash: "abc123".to_owned(),
+        junk: false,
+        content: None,
+        symbols: names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| WorkerSymbol {
+                name: (*name).to_owned(),
+                kind: "function".to_owned(),
+                start_line: (index + 1) as u32,
+                start_col: 1,
+                end_line: (index + 1) as u32,
+                detail: None,
+                doc: None,
+            })
+            .collect(),
+        imports: Vec::new(),
+        test_ranges: Vec::new(),
+    }
+}
+
+#[test]
+fn symbol_definitions_matches_bare_qualified_case_glob_literals_and_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cache = IndexCache::open(dir.path(), "WAL").unwrap();
+    cache
+        .update(&sample_symbols(
+            "b.rs",
+            &[
+                "Owner::member",
+                "Other::member",
+                "my_member",
+                "Owner::my_member",
+                "Member",
+                "Owner::Member",
+            ],
+        ))
+        .unwrap();
+    cache
+        .update(&sample_symbols(
+            "a.rs",
+            &[
+                "member",
+                "Nested::Owner::member",
+                "Config",
+                "config",
+                "App::Config",
+                "App::config",
+            ],
+        ))
+        .unwrap();
+    cache
+        .update(&sample_symbols(
+            "c.rs",
+            &[
+                "get*",
+                "Owner::get*",
+                "get?",
+                "Owner::get?",
+                "get[0]",
+                "Owner::get[0]",
+                "Owner::getx",
+                "Owner::get0",
+                "a]b",
+                "Owner::a]b",
+            ],
+        ))
+        .unwrap();
+
+    assert!(cache.symbol_definitions("", 10).unwrap().is_empty());
+    assert!(cache.symbol_definitions("   ", 10).unwrap().is_empty());
+    assert!(matches!(
+        cache.symbol_definitions(&"x".repeat(1025), 10),
+        Err(CacheError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        cache.symbol_definitions("bad\0name", 10),
+        Err(CacheError::InvalidInput(_))
+    ));
+
+    let bare: Vec<_> = cache
+        .symbol_definitions("member", 10)
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.file.path, row.symbol.name))
+        .collect();
+    assert_eq!(
+        bare,
+        vec![
+            ("a.rs".to_owned(), "member".to_owned()),
+            ("a.rs".to_owned(), "Nested::Owner::member".to_owned()),
+            ("b.rs".to_owned(), "Owner::member".to_owned()),
+            ("b.rs".to_owned(), "Other::member".to_owned()),
+        ]
+    );
+
+    let qualified: Vec<_> = cache
+        .symbol_definitions("Owner::member", 10)
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.file.path, row.symbol.name))
+        .collect();
+    assert_eq!(
+        qualified,
+        vec![("b.rs".to_owned(), "Owner::member".to_owned())]
+    );
+
+    let cased: Vec<_> = cache
+        .symbol_definitions("Config", 10)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.symbol.name)
+        .collect();
+    assert_eq!(cased, vec!["Config".to_owned(), "App::Config".to_owned()]);
+
+    for (query, expected) in [
+        ("get*", vec!["get*", "Owner::get*"]),
+        ("get?", vec!["get?", "Owner::get?"]),
+        ("get[0]", vec!["get[0]", "Owner::get[0]"]),
+        ("a]b", vec!["a]b", "Owner::a]b"]),
+    ] {
+        let actual: Vec<_> = cache
+            .symbol_definitions(query, 10)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.symbol.name)
+            .collect();
+        assert_eq!(actual, expected, "{query}");
+    }
+
+    assert!(cache.symbol_definitions("member", 0).unwrap().is_empty());
+    let limited: Vec<_> = cache
+        .symbol_definitions("member", 2)
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.file.path, row.symbol.name))
+        .collect();
+    assert_eq!(
+        limited,
+        vec![
+            ("a.rs".to_owned(), "member".to_owned()),
+            ("a.rs".to_owned(), "Nested::Owner::member".to_owned()),
+        ]
+    );
+
+    for n in 0..1005 {
+        cache
+            .update(&sample_symbols(&format!("many/{n:04}.rs"), &["dup"]))
+            .unwrap();
+    }
+    assert_eq!(
+        cache.symbol_definitions("dup", usize::MAX).unwrap().len(),
+        1000
+    );
+}

@@ -16,6 +16,8 @@ mod symbol_change_kind;
 
 pub use changed_file_symbols::ChangedFileSymbols;
 pub use changed_symbols_report::ChangedSymbolsReport;
+#[cfg(test)]
+pub(crate) use diff::diff_file_symbols;
 pub(crate) use diff::{diff_snapshots, is_non_text_entry, is_sha256_hex, read_live_matching};
 pub(crate) use extract::symbol_language;
 pub use file_level_reason::FileLevelReason;

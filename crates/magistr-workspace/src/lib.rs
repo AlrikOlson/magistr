@@ -9,6 +9,7 @@
 //! transport serialization is isolated in `response`. Adoption evidence
 //! and the retained reference live under `subsystems/workspace/`.
 
+pub mod affected_candidates;
 pub mod changed_symbols;
 pub mod commands;
 pub mod config;

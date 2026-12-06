@@ -40,9 +40,11 @@ impl Coordinator {
             notes.push(format!("Applied journal mode: {}.", cache.journal_mode));
             if init.options.watch_mode == WatchMode::Off { notes.push("Watcher disabled; queries revalidate candidates and may miss newly added files until refresh.".into()); }
             let generation = cache.generation()?;
+            let tier = cache.tier()?;
             *init.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(cache);
             let mut status = init.status.lock().unwrap_or_else(|e| e.into_inner());
             status.generation = generation;
+            status.tier = tier;
             status.notes.extend(notes);
             Ok::<_, IndexError>(network.network_fs)
         }).await;
@@ -329,9 +331,11 @@ impl Coordinator {
                 cache.finish_build()?;
             }
             let generation = cache.generation()?;
+            let tier = cache.tier()?;
             let files = cache.counts()?.files as usize;
             let mut status = finish.status.lock().unwrap_or_else(|e| e.into_inner());
             status.generation = generation;
+            status.tier = tier;
             status.files = files;
             failure.map_or(Ok(()), |error| Err(IndexError::Unavailable(error)))
         })

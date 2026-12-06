@@ -51,23 +51,7 @@ impl SearchScope {
     }
 
     pub fn is_test(path: &str) -> bool {
-        let mut segments = path.split('/').peekable();
-        while let Some(segment) = segments.next() {
-            if segments.peek().is_some() {
-                if matches!(
-                    segment,
-                    "test" | "tests" | "__tests__" | "spec" | "specs" | "benches" | "examples"
-                ) {
-                    return true;
-                }
-            } else if let Some((stem, extension)) = segment.rsplit_once('.') {
-                return !extension.is_empty()
-                    && (stem.ends_with(".test")
-                        || stem.ends_with(".spec")
-                        || stem.ends_with("_test"));
-            }
-        }
-        false
+        crate::paths::is_test_path(path)
     }
 }
 

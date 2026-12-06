@@ -1,5 +1,9 @@
 use super::*;
 use crate::{
+    affected_candidates::{
+        AffectedCandidatesOptions, BoundKind, CandidateConfidence, CandidateDisposition,
+        CandidateKind,
+    },
     changed_symbols::{FileLevelReason, FileSymbolDetail, SymbolChangeKind},
     commands::{EditInput, EditOp},
     contracts::ErrorKind,
@@ -252,6 +256,401 @@ async fn changed_symbols_uses_retained_blobs_journal_history_and_reports_missing
         .await
         .expect("identical snapshots");
     assert!(empty_report.files.is_empty());
+
+    service.shutdown().await.expect("clean shutdown");
+}
+
+fn write_file_rel(root: &Path, rel: &str, content: &str) {
+    let target = root.join(rel);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).expect("parent dir");
+    }
+    std::fs::write(target, content).expect("write fixture file");
+}
+
+fn seed_affected_candidate_fixture(root: &Path) {
+    write_file_rel(
+        root,
+        "src/lib.rs",
+        "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn unique_sig(a: i32) -> i32 {\n    a + 1\n}\n\npub fn unique_body(a: i32) -> i32 {\n    a + 2\n}\n\npub fn rare_ambig() -> i32 {\n    1\n}\n\npub fn common_ambig() -> i32 {\n    1\n}\n",
+    );
+    write_file_rel(
+        root,
+        "src/other_defs.rs",
+        "pub fn rare_ambig() -> i32 {\n    2\n}\n\npub fn common_ambig() -> i32 {\n    2\n}\n",
+    );
+    write_file_rel(
+        root,
+        "src/caller.rs",
+        "use crate::lib::{unique_body, unique_sig};\n\npub fn call_both() -> i32 {\n    unique_sig(1) + unique_body(2)\n}\n",
+    );
+    write_file_rel(root, "tests/lib_test.rs", "#[test]\nfn checks_lib() {}\n");
+    write_file_rel(
+        root,
+        "src/rare_user.rs",
+        "pub fn use_rare() -> i32 {\n    rare_ambig()\n}\n",
+    );
+    for name in ["src/common_a.rs", "src/common_b.rs", "src/common_c.rs"] {
+        write_file_rel(
+            root,
+            name,
+            "pub fn use_common() -> i32 {\n    common_ambig()\n}\n",
+        );
+    }
+}
+
+#[tokio::test]
+async fn affected_candidates_cold_fallback_splits_blocking_and_shown_with_locations_and_rarity_ranking()
+ {
+    let dir = workspace();
+    let root = dir.path();
+    write_file_rel(
+        root,
+        "docs/guide.md",
+        "# Guide\n\nCalls `unique_sig` and `unique_body`.\n",
+    );
+    seed_affected_candidate_fixture(root);
+
+    let service = WorkspaceService::open(options(root)).await.expect("owner");
+    assert_eq!(service.index_status().tier, 0);
+
+    let before = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("before");
+    service.retain_snapshot(&before).expect("retain before");
+
+    write_file_rel(
+        root,
+        "src/lib.rs",
+        "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn unique_sig(a: i32, b: i32) -> i32 {\n    a + 1\n}\n\npub fn unique_body(a: i32) -> i32 {\n    a + 2\n}\n\npub fn rare_ambig() -> i32 {\n    10\n}\n\npub fn common_ambig() -> i32 {\n    20\n}\n",
+    );
+    let after = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after");
+
+    let report = service
+        .affected_candidates(&before, &after)
+        .await
+        .expect("affected_candidates");
+    assert_eq!(service.index_status().tier, 0);
+    assert!(!report.truncated);
+    assert!(report.bounds_reached.is_empty());
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("scanned directly")),
+        "worker-free harness at tier 0 must use cold fallback: {:?}",
+        report.notes
+    );
+
+    let blocking_paths: Vec<&str> = report.blocking.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(
+        blocking_paths,
+        vec!["tests/lib_test.rs", "src/caller.rs", "docs/guide.md"]
+    );
+    let test_cand = &report.blocking[0];
+    assert_eq!(test_cand.kind, CandidateKind::Test);
+    assert!(test_cand.sibling_test);
+    assert_eq!(test_cand.confidence, CandidateConfidence::High);
+    assert_eq!(test_cand.cause.source_path, "src/lib.rs");
+    assert_eq!(
+        test_cand.cause.source_hash.as_deref(),
+        Some(after.manifest.entries["src/lib.rs"].digest.as_str())
+    );
+
+    let caller_cand = &report.blocking[1];
+    assert_eq!(caller_cand.kind, CandidateKind::Source);
+    assert_eq!(caller_cand.confidence, CandidateConfidence::High);
+    assert_eq!(caller_cand.cause.source_path, "src/lib.rs");
+    assert_eq!(caller_cand.cause.symbol.as_deref(), Some("unique_sig"));
+    assert_eq!(
+        caller_cand.cause.symbol_change,
+        Some(SymbolChangeKind::SignatureChanged)
+    );
+    assert_eq!(caller_cand.location.line, Some(1));
+    assert_eq!(caller_cand.location.column, Some(31));
+    assert_eq!(
+        caller_cand.location.excerpt.as_deref(),
+        Some("use crate::lib::{unique_body, unique_sig};")
+    );
+
+    let doc_cand = &report.blocking[2];
+    assert_eq!(doc_cand.kind, CandidateKind::Doc);
+    assert_eq!(doc_cand.confidence, CandidateConfidence::Medium);
+    assert_eq!(doc_cand.cause.symbol.as_deref(), Some("unique_sig"));
+    assert_eq!(doc_cand.location.line, Some(3));
+    assert_eq!(doc_cand.location.column, Some(8));
+    assert_eq!(
+        doc_cand.location.excerpt.as_deref(),
+        Some("Calls `unique_sig` and `unique_body`.")
+    );
+
+    let shown_paths: Vec<&str> = report.shown.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(
+        shown_paths,
+        vec![
+            "src/other_defs.rs",
+            "src/rare_user.rs",
+            "src/common_a.rs",
+            "src/common_b.rs",
+            "src/common_c.rs"
+        ]
+    );
+    assert_eq!(report.shown[0].disposition, CandidateDisposition::Shown);
+    assert_eq!(report.shown[0].confidence, CandidateConfidence::Low);
+    assert_eq!(report.shown[0].definition_count, Some(2));
+    assert_eq!(report.shown[0].mention_file_count, Some(2));
+    assert_eq!(report.shown[1].mention_file_count, Some(2));
+    assert_eq!(report.shown[2].mention_file_count, Some(4));
+
+    service.retain_snapshot(&after).expect("retain after");
+    write_file_rel(
+        root,
+        "src/lib.rs",
+        "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn unique_sig(a: i32, b: i32) -> i32 {\n    a + 1\n}\n\npub fn unique_body(a: i32) -> i32 {\n    a + 99\n}\n\npub fn rare_ambig() -> i32 {\n    10\n}\n\npub fn common_ambig() -> i32 {\n    20\n}\n",
+    );
+    let after_body = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after body");
+    let body_report = service
+        .affected_candidates(&after, &after_body)
+        .await
+        .expect("body report");
+    let body_caller = body_report
+        .blocking
+        .iter()
+        .find(|c| c.path == "src/caller.rs")
+        .expect("body caller");
+    assert_eq!(body_caller.cause.symbol.as_deref(), Some("unique_body"));
+    assert_eq!(
+        body_caller.cause.symbol_change,
+        Some(SymbolChangeKind::BodyChanged)
+    );
+
+    service.shutdown().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn affected_candidates_with_options_records_explicit_bounds_and_truncation() {
+    let dir = workspace();
+    let root = dir.path();
+    write_file_rel(
+        root,
+        "src/lib.rs",
+        "pub fn fanout_fn(x: i32) -> i32 {\n    x\n}\n",
+    );
+    for idx in 1..=3 {
+        write_file_rel(
+            root,
+            &format!("src/c{idx}.rs"),
+            "pub fn use_fanout() -> i32 {\n    fanout_fn(1)\n}\n",
+        );
+    }
+
+    let service = WorkspaceService::open(options(root)).await.expect("owner");
+    let before = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("before");
+    service.retain_snapshot(&before).expect("retain before");
+
+    write_file_rel(
+        root,
+        "src/lib.rs",
+        "pub fn fanout_fn(x: i32, y: i32) -> i32 {\n    x + y\n}\n",
+    );
+    let after = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after");
+
+    let tight = AffectedCandidatesOptions {
+        max_blocking_mention_files: 1,
+        max_shown_candidates: 2,
+        ..AffectedCandidatesOptions::default()
+    };
+    let report = service
+        .affected_candidates_with_options(&before, &after, &tight)
+        .await
+        .expect("bounded report");
+    assert!(report.truncated);
+    assert!(report.blocking.is_empty());
+    assert_eq!(report.shown.len(), 2);
+    assert!(
+        report
+            .bounds_reached
+            .iter()
+            .any(|bound| bound.kind == BoundKind::BlockingMentionFanout)
+    );
+    assert!(
+        report
+            .bounds_reached
+            .iter()
+            .any(|bound| bound.kind == BoundKind::ShownCandidates)
+    );
+
+    service.shutdown().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn affected_candidates_refuses_while_initial_index_is_warming_at_generation_zero() {
+    let dir = workspace();
+    let root = dir.path();
+    for i in 0..260 {
+        write_file_rel(
+            root,
+            &format!("src/f_{i:03}.rs"),
+            &format!("pub fn fn_{i:03}() -> i32 {{ {i} }}\n"),
+        );
+    }
+
+    let mut flags = serde_json::Map::new();
+    flags.insert("watcher.mode".into(), Value::String("off".into()));
+    let worker_opts = crate::worker::WorkerOptions {
+        backoff: vec![std::time::Duration::from_millis(10)],
+        ..crate::worker::WorkerOptions::default()
+    };
+    let service = WorkspaceService::open(
+        options(root)
+            .with_worker_options(worker_opts)
+            .with_session_flags(flags),
+    )
+    .await
+    .expect("owner");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let status = service.index_status();
+            if status.freshness == Freshness::Warming {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("index enters warming");
+    assert_eq!(service.index_status().generation, 0);
+
+    let before = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("before");
+    service.retain_snapshot(&before).expect("retain before");
+
+    write_file_rel(
+        root,
+        "docs/note.md",
+        "# Note\n\nAdded during initial build.\n",
+    );
+    let after = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after");
+
+    let err = service
+        .affected_candidates(&before, &after)
+        .await
+        .expect_err("warming index at generation 0 over >256 files must refuse");
+    assert_eq!(err.kind, ErrorKind::IndexUnavailable);
+    assert_eq!(service.index_status().generation, 0);
+
+    service.shutdown().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn affected_candidates_with_zero_and_small_rarity_probe_limit_report_bounds() {
+    let dir = workspace();
+    let root = dir.path();
+    write_file_rel(
+        root,
+        "src/lib.rs",
+        "pub fn unique_changed(x: i32) -> i32 {\n    x + 1\n}\n\npub fn shared_multi() -> i32 {\n    1\n}\n",
+    );
+    write_file_rel(
+        root,
+        "src/other_def.rs",
+        "pub fn shared_multi() -> i32 {\n    2\n}\n",
+    );
+    write_file_rel(
+        root,
+        "src/caller_unique.rs",
+        "pub fn call_unique() -> i32 {\n    unique_changed(1)\n}\n",
+    );
+    write_file_rel(
+        root,
+        "src/caller_a.rs",
+        "pub fn call_a() -> i32 {\n    shared_multi()\n}\n",
+    );
+    write_file_rel(
+        root,
+        "src/caller_b.rs",
+        "pub fn call_b() -> i32 {\n    shared_multi()\n}\n",
+    );
+
+    let service = WorkspaceService::open(options(root)).await.expect("owner");
+    let before = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("before");
+    service.retain_snapshot(&before).expect("retain before");
+
+    write_file_rel(
+        root,
+        "src/lib.rs",
+        "pub fn unique_changed(x: i32, y: i32) -> i32 {\n    x + y\n}\n\npub fn shared_multi() -> i32 {\n    1\n}\n",
+    );
+    let after_unique = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after unique");
+
+    let zero_probe = AffectedCandidatesOptions {
+        max_rarity_probe_files: 0,
+        max_candidate_files_per_symbol: 200,
+        ..AffectedCandidatesOptions::default()
+    };
+    let zero_report = service
+        .affected_candidates_with_options(&before, &after_unique, &zero_probe)
+        .await
+        .expect("zero probe report");
+    assert!(zero_report.truncated);
+    assert!(zero_report.blocking.is_empty());
+    let zero_bound = zero_report
+        .bounds_reached
+        .iter()
+        .find(|bound| bound.kind == BoundKind::CandidateFilesPerSymbol)
+        .expect("CandidateFilesPerSymbol bound for max_rarity_probe_files = 0");
+    assert_eq!(zero_bound.limit, 0);
+    assert_eq!(zero_bound.kept, 0);
+    assert_eq!(zero_bound.omitted, None);
+    assert_eq!(zero_bound.subject.as_deref(), Some("unique_changed"));
+
+    service
+        .retain_snapshot(&after_unique)
+        .expect("retain after_unique");
+    write_file_rel(
+        root,
+        "src/lib.rs",
+        "pub fn unique_changed(x: i32, y: i32) -> i32 {\n    x + y\n}\n\npub fn shared_multi() -> i32 {\n    10\n}\n",
+    );
+    let after_multi = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after multi");
+
+    let small_probe = AffectedCandidatesOptions {
+        max_rarity_probe_files: 1,
+        max_candidate_files_per_symbol: 200,
+        ..AffectedCandidatesOptions::default()
+    };
+    let multi_report = service
+        .affected_candidates_with_options(&after_unique, &after_multi, &small_probe)
+        .await
+        .expect("small probe report");
+    assert!(multi_report.truncated);
+    let multi_bound = multi_report
+        .bounds_reached
+        .iter()
+        .find(|bound| bound.kind == BoundKind::CandidateFilesPerSymbol)
+        .expect("CandidateFilesPerSymbol bound for multi-def symbol at max_rarity_probe_files = 1");
+    assert_eq!(multi_bound.limit, 1);
+    assert!(multi_bound.kept <= 1);
+    assert_eq!(multi_bound.omitted, None);
+    assert_eq!(multi_bound.subject.as_deref(), Some("shared_multi"));
 
     service.shutdown().await.expect("clean shutdown");
 }

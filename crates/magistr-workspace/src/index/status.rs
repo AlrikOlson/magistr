@@ -3,6 +3,8 @@ use crate::contracts::Freshness;
 #[derive(Debug, Clone)]
 pub struct IndexStatus {
     pub freshness: Freshness,
+    /// `0` means no full Tier-1 build has completed yet; `1` means `finish_build()` has persisted Tier-1 readiness.
+    pub tier: u8,
     pub building: bool,
     /// A requested refresh or observed file change has not finished scanning.
     pub refresh_pending: bool,
@@ -22,6 +24,7 @@ impl Default for IndexStatus {
     fn default() -> Self {
         Self {
             freshness: Freshness::Cold,
+            tier: 0,
             building: false,
             refresh_pending: false,
             generation: 0,

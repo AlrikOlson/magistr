@@ -94,4 +94,5 @@ pub use search_hit::SearchHit;
 pub use search_include::SearchInclude;
 pub use search_input::SearchInput;
 pub use search_mode::SearchMode;
+pub(crate) use search_references::{identifier_match_positions, import_links};
 pub(crate) use search_scope::SearchScope;

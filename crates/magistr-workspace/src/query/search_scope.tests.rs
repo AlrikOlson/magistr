@@ -18,15 +18,26 @@ fn glob_root_braces_and_nested_paths_match_retained_scope() {
 fn rust_nonshipping_paths_and_language_test_names_are_demoted() {
     for path in [
         "tests/a.rs",
+        "Tests/a.rs",
         "x/benches/a.rs",
         "examples/a.rs",
         "a.test.ts",
         "a.spec.js",
         "a_test.go",
+        "foo.tests.rs",
+        "foo_tests.rs",
+        "src/FooTest.java",
+        "src/test_foo.py",
+        "src/foo_spec.rb",
     ] {
         assert!(SearchScope::is_test(path), "{path}");
     }
-    for path in ["src/test.rs", "testing/a.ts", "src/lib.rs"] {
+    for path in [
+        "src/test.rs",
+        "testing/a.ts",
+        "src/lib.rs",
+        "docs/test_guide.md",
+    ] {
         assert!(!SearchScope::is_test(path), "{path}");
     }
 }

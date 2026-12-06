@@ -268,20 +268,9 @@ fn reference_hits(
         {
             continue;
         }
-        for (offset, _) in line.match_indices(query) {
+        for offset in identifier_match_positions(line, query) {
             if kept >= MAX_REFERENCE_EDGES_PER_FILE || *total >= MAX_REFERENCE_EDGES_TOTAL {
                 return (hits, kept >= MAX_REFERENCE_EDGES_PER_FILE);
-            }
-            if line[..offset]
-                .chars()
-                .next_back()
-                .is_some_and(is_identifier)
-                || line[offset + query.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(is_identifier)
-            {
-                continue;
             }
             let column = line[..offset].encode_utf16().count() as u32 + 1;
             let mut hit = SearchHit::new(number as u64 + 1, column, line.trim_end().into());
@@ -324,11 +313,36 @@ fn is_index_unavailable(notes: &[String]) -> bool {
     })
 }
 
-fn is_identifier(character: char) -> bool {
+pub(crate) fn identifier_match_positions<'a>(
+    line: &'a str,
+    query: &'a str,
+) -> impl Iterator<Item = usize> + 'a {
+    (!query.is_empty())
+        .then(|| {
+            line.match_indices(query).filter_map(move |(offset, _)| {
+                let before = line[..offset]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_identifier);
+                let after = line[offset + query.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_identifier);
+                (!before && !after).then_some(offset)
+            })
+        })
+        .into_iter()
+        .flatten()
+}
+
+pub(crate) fn is_identifier(character: char) -> bool {
     character.is_ascii_alphanumeric() || matches!(character, '_' | '$')
 }
 
-fn import_links(target: &str, stem: &str) -> bool {
+pub(crate) fn import_links(target: &str, stem: &str) -> bool {
+    if stem.is_empty() {
+        return false;
+    }
     target == stem
         || target.ends_with(&format!("/{stem}"))
         || target.contains(&format!("/{stem}."))

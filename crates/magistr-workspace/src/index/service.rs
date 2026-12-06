@@ -186,15 +186,34 @@ impl WorkspaceIndex {
         let cache = guard
             .as_ref()
             .ok_or_else(|| IndexError::Unavailable("Index is opening".into()))?;
-        let bound = limit.min(1000);
+        let (bound, fetch_limit) = probe_bound(limit);
         let mut paths: Vec<String> = cache
-            .fts(literal, (bound + 1).min(1000))?
+            .fts(literal, fetch_limit)?
             .into_iter()
             .map(|file| file.path)
             .collect();
-        let truncated = paths.len() > bound;
+        let truncated = is_probe_truncated(limit, bound, paths.len());
         paths.truncate(bound);
         Ok((paths, truncated))
+    }
+    /// Exact case-sensitive symbol definitions matching `name` (bare or
+    /// qualified `Owner::member`), bounded with no row validation because the
+    /// caller validates live source before presenting hits. `true` when more
+    /// definitions exist beyond `limit`.
+    pub fn symbol_definitions(
+        &self,
+        name: &str,
+        limit: usize,
+    ) -> Result<(Vec<CachedSymbol>, bool), IndexError> {
+        let guard = self.cache_for_probe()?;
+        let cache = guard
+            .as_ref()
+            .ok_or_else(|| IndexError::Unavailable("Index is opening".into()))?;
+        let (bound, fetch_limit) = probe_bound(limit);
+        let mut rows = cache.symbol_definitions(name, fetch_limit)?;
+        let truncated = is_probe_truncated(limit, bound, rows.len());
+        rows.truncate(bound);
+        Ok((rows, truncated))
     }
     /// The cache for a probe that hydrates nothing; never queued behind a
     /// build or a cache write.
@@ -255,10 +274,10 @@ impl WorkspaceIndex {
                 .push("Index is opening; cold source queries remain available.".into());
             return Ok(query);
         };
-        let bound = limit.min(1000);
-        let mut rows = fetch(cache, if bound == 0 { 0 } else { (bound + 1).min(1000) })?;
+        let (bound, fetch_limit) = probe_bound(limit);
+        let mut rows = fetch(cache, fetch_limit)?;
         query.generation = cache.generation()?;
-        query.truncated |= rows.len() > bound || (bound == 1000 && rows.len() == 1000);
+        query.truncated |= is_probe_truncated(limit, bound, rows.len());
         rows.truncate(bound);
         drop(guard);
         let mut observed = std::collections::HashMap::new();
@@ -304,4 +323,14 @@ impl Drop for WorkspaceIndex {
     fn drop(&mut self) {
         self.shared.stopped.cancel();
     }
+}
+
+fn probe_bound(limit: usize) -> (usize, usize) {
+    let bound = limit.min(1000);
+    let fetch = if bound == 0 { 0 } else { (bound + 1).min(1000) };
+    (bound, fetch)
+}
+
+fn is_probe_truncated(limit: usize, bound: usize, len: usize) -> bool {
+    limit > 0 && (len > bound || (bound == 1000 && len == 1000))
 }

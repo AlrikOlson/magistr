@@ -1798,3 +1798,411 @@ async fn served_edit_write_files_and_undo_update_the_index_before_reply() {
 
     close(client, server, service).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn served_edit_triggers_affected_candidates_for_code_tests_and_docs() {
+    use magistr_workspace::{
+        affected_candidates::{CandidateConfidence, CandidateDisposition, CandidateKind},
+        changed_symbols::SymbolChangeKind,
+        snapshot::SelectionPolicy,
+    };
+
+    let dir = workspace(&[
+        (
+            "src/billing.rs",
+            "pub fn compute_invoice(amount: i32) -> i32 {\n    amount * 2\n}\n",
+        ),
+        (
+            "src/caller.rs",
+            "use crate::billing::compute_invoice;\n\npub fn bill() -> i32 {\n    compute_invoice(10)\n}\n",
+        ),
+        (
+            "tests/billing_test.rs",
+            "#[test]\nfn checks_invoice() {\n    assert_eq!(2 + 2, 4);\n}\n",
+        ),
+        (
+            "docs/billing.md",
+            "# Billing\n\nUses `compute_invoice` for invoice totals.\n",
+        ),
+    ]);
+    let service = open(dir.path(), &[("watcher.mode", json!("off"))]).await;
+    let (client, server) = serve(&service, TestClient::plain()).await;
+    wait_for_index_build(&client).await;
+
+    let before = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("before snapshot");
+    service.retain_snapshot(&before).expect("retain before");
+
+    let edited = call(
+        &client,
+        "edit",
+        json!({
+            "op": "replace_body",
+            "file": "src/billing.rs",
+            "symbol": "compute_invoice",
+            "content": "pub fn compute_invoice(amount: i32, tax: i32) -> i32 {\n    amount * 2 + tax\n}"
+        }),
+    )
+    .await;
+    assert_eq!(edited["ok"], true, "{edited}");
+    assert_eq!(edited["results"][0]["applied"], true, "{edited}");
+
+    let after = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after snapshot");
+    let report = service
+        .affected_candidates(&before, &after)
+        .await
+        .expect("affected_candidates after served edit");
+    assert!(!report.truncated);
+    assert!(report.shown.is_empty());
+
+    let blocking_paths: Vec<&str> = report.blocking.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(
+        blocking_paths,
+        vec!["tests/billing_test.rs", "src/caller.rs", "docs/billing.md"]
+    );
+
+    let test_cand = &report.blocking[0];
+    assert_eq!(test_cand.kind, CandidateKind::Test);
+    assert_eq!(test_cand.disposition, CandidateDisposition::Blocking);
+    assert!(test_cand.sibling_test);
+    assert_eq!(test_cand.confidence, CandidateConfidence::High);
+    assert_eq!(test_cand.cause.source_path, "src/billing.rs");
+
+    let caller_cand = &report.blocking[1];
+    assert_eq!(caller_cand.kind, CandidateKind::Source);
+    assert_eq!(caller_cand.disposition, CandidateDisposition::Blocking);
+    assert_eq!(caller_cand.confidence, CandidateConfidence::High);
+    assert_eq!(caller_cand.cause.source_path, "src/billing.rs");
+    assert_eq!(caller_cand.cause.symbol.as_deref(), Some("compute_invoice"));
+    assert_eq!(
+        caller_cand.cause.symbol_change,
+        Some(SymbolChangeKind::SignatureAndBodyChanged)
+    );
+    assert_eq!(caller_cand.location.line, Some(1));
+    assert_eq!(caller_cand.location.column, Some(21));
+    assert_eq!(
+        caller_cand.location.excerpt.as_deref(),
+        Some("use crate::billing::compute_invoice;")
+    );
+
+    let doc_cand = &report.blocking[2];
+    assert_eq!(doc_cand.kind, CandidateKind::Doc);
+    assert_eq!(doc_cand.disposition, CandidateDisposition::Blocking);
+    assert_eq!(doc_cand.confidence, CandidateConfidence::Medium);
+    assert_eq!(doc_cand.cause.source_path, "src/billing.rs");
+    assert_eq!(doc_cand.cause.symbol.as_deref(), Some("compute_invoice"));
+    assert_eq!(doc_cand.location.line, Some(3));
+    assert_eq!(doc_cand.location.column, Some(7));
+    assert_eq!(
+        doc_cand.location.excerpt.as_deref(),
+        Some("Uses `compute_invoice` for invoice totals.")
+    );
+
+    close(client, server, service).await;
+}
+
+async fn wait_for_tier1_settled(
+    service: &WorkspaceService,
+    require_warm: bool,
+) -> magistr_workspace::index::IndexStatus {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let status = service.index_status();
+            let warm_ok =
+                !require_warm || status.freshness == magistr_workspace::contracts::Freshness::Warm;
+            if status.tier > 0
+                && status.generation > 0
+                && warm_ok
+                && !status.building
+                && !status.refresh_pending
+            {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("Tier-1 index settles")
+}
+
+fn affected_candidates_split_fixture() -> tempfile::TempDir {
+    workspace(&[
+        (
+            "src/lib.rs",
+            "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn unique_sig(a: i32) -> i32 {\n    a + 1\n}\n\npub fn unique_body(a: i32) -> i32 {\n    a + 2\n}\n\npub fn rare_ambig() -> i32 {\n    1\n}\n\npub fn common_ambig() -> i32 {\n    1\n}\n",
+        ),
+        (
+            "src/other_defs.rs",
+            "pub fn rare_ambig() -> i32 {\n    2\n}\n\npub fn common_ambig() -> i32 {\n    2\n}\n",
+        ),
+        (
+            "src/caller.rs",
+            "use crate::lib::{unique_body, unique_sig};\n\npub fn call_both() -> i32 {\n    unique_sig(1) + unique_body(2)\n}\n",
+        ),
+        ("tests/lib_test.rs", "#[test]\nfn checks_lib() {}\n"),
+        (
+            "src/rare_user.rs",
+            "pub fn use_rare() -> i32 {\n    rare_ambig()\n}\n",
+        ),
+        (
+            "src/common_a.rs",
+            "pub fn use_common() -> i32 {\n    common_ambig()\n}\n",
+        ),
+        (
+            "src/common_b.rs",
+            "pub fn use_common() -> i32 {\n    common_ambig()\n}\n",
+        ),
+        (
+            "src/common_c.rs",
+            "pub fn use_common() -> i32 {\n    common_ambig()\n}\n",
+        ),
+        (
+            "docs/guide.md",
+            "# Guide\n\nCalls `unique_sig` and `unique_body`.\n",
+        ),
+    ])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn warm_index_affected_candidates_splits_blocking_and_shown_with_locations_and_rarity_ranking()
+ {
+    use magistr_workspace::{
+        affected_candidates::{CandidateConfidence, CandidateDisposition, CandidateKind},
+        changed_symbols::SymbolChangeKind,
+        snapshot::SelectionPolicy,
+    };
+
+    let dir = affected_candidates_split_fixture();
+    let root = dir.path();
+    let service = open(root, &[]).await;
+
+    let warm_status = wait_for_tier1_settled(&service, true).await;
+    assert_eq!(warm_status.tier, 1);
+
+    let before = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("before");
+    service.retain_snapshot(&before).expect("retain before");
+
+    write(
+        root,
+        "src/lib.rs",
+        "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn unique_sig(a: i32, b: i32) -> i32 {\n    a + 1\n}\n\npub fn unique_body(a: i32) -> i32 {\n    a + 2\n}\n\npub fn rare_ambig() -> i32 {\n    10\n}\n\npub fn common_ambig() -> i32 {\n    20\n}\n",
+    );
+    let after = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after");
+
+    let report = service
+        .affected_candidates(&before, &after)
+        .await
+        .expect("affected_candidates");
+    assert!(!report.truncated);
+    assert!(report.bounds_reached.is_empty());
+    assert!(
+        !report
+            .notes
+            .iter()
+            .any(|note| note.contains("scanned directly")),
+        "warm Tier-1 index must use live corpus: {:?}",
+        report.notes
+    );
+
+    let blocking_paths: Vec<&str> = report.blocking.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(
+        blocking_paths,
+        vec!["tests/lib_test.rs", "src/caller.rs", "docs/guide.md"]
+    );
+    let test_cand = &report.blocking[0];
+    assert_eq!(test_cand.kind, CandidateKind::Test);
+    assert!(test_cand.sibling_test);
+    assert_eq!(test_cand.confidence, CandidateConfidence::High);
+    assert_eq!(test_cand.cause.source_path, "src/lib.rs");
+    assert_eq!(
+        test_cand.cause.source_hash.as_deref(),
+        Some(after.manifest.entries["src/lib.rs"].digest.as_str())
+    );
+
+    let caller_cand = &report.blocking[1];
+    assert_eq!(caller_cand.kind, CandidateKind::Source);
+    assert_eq!(caller_cand.confidence, CandidateConfidence::High);
+    assert_eq!(caller_cand.cause.source_path, "src/lib.rs");
+    assert_eq!(caller_cand.cause.symbol.as_deref(), Some("unique_sig"));
+    assert_eq!(
+        caller_cand.cause.symbol_change,
+        Some(SymbolChangeKind::SignatureChanged)
+    );
+    assert_eq!(caller_cand.location.line, Some(1));
+    assert_eq!(caller_cand.location.column, Some(31));
+    assert_eq!(
+        caller_cand.location.excerpt.as_deref(),
+        Some("use crate::lib::{unique_body, unique_sig};")
+    );
+
+    let doc_cand = &report.blocking[2];
+    assert_eq!(doc_cand.kind, CandidateKind::Doc);
+    assert_eq!(doc_cand.confidence, CandidateConfidence::Medium);
+    assert_eq!(doc_cand.cause.symbol.as_deref(), Some("unique_sig"));
+    assert_eq!(doc_cand.location.line, Some(3));
+    assert_eq!(doc_cand.location.column, Some(8));
+    assert_eq!(
+        doc_cand.location.excerpt.as_deref(),
+        Some("Calls `unique_sig` and `unique_body`.")
+    );
+
+    let shown_paths: Vec<&str> = report.shown.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(
+        shown_paths,
+        vec![
+            "src/other_defs.rs",
+            "src/rare_user.rs",
+            "src/common_a.rs",
+            "src/common_b.rs",
+            "src/common_c.rs"
+        ]
+    );
+    assert_eq!(report.shown[0].disposition, CandidateDisposition::Shown);
+    assert_eq!(report.shown[0].confidence, CandidateConfidence::Low);
+    assert_eq!(report.shown[0].definition_count, Some(2));
+    assert_eq!(report.shown[0].mention_file_count, Some(2));
+    assert_eq!(report.shown[1].mention_file_count, Some(2));
+    assert_eq!(report.shown[2].mention_file_count, Some(4));
+
+    service.retain_snapshot(&after).expect("retain after");
+    write(
+        root,
+        "src/lib.rs",
+        "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn unique_sig(a: i32, b: i32) -> i32 {\n    a + 1\n}\n\npub fn unique_body(a: i32) -> i32 {\n    a + 99\n}\n\npub fn rare_ambig() -> i32 {\n    10\n}\n\npub fn common_ambig() -> i32 {\n    20\n}\n",
+    );
+    let after_body = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after body");
+    let body_report = service
+        .affected_candidates(&after, &after_body)
+        .await
+        .expect("body report");
+    let body_caller = body_report
+        .blocking
+        .iter()
+        .find(|c| c.path == "src/caller.rs")
+        .expect("body caller");
+    assert_eq!(body_caller.cause.symbol.as_deref(), Some("unique_body"));
+    assert_eq!(
+        body_caller.cause.symbol_change,
+        Some(SymbolChangeKind::BodyChanged)
+    );
+
+    Arc::try_unwrap(service)
+        .ok()
+        .expect("sole handle")
+        .shutdown()
+        .await
+        .expect("clean shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn warm_index_affected_candidates_syncs_external_edits_when_watcher_is_off() {
+    use magistr_workspace::{
+        affected_candidates::{CandidateConfidence, CandidateDisposition, CandidateKind},
+        changed_symbols::SymbolChangeKind,
+        contracts::Freshness,
+        snapshot::SelectionPolicy,
+    };
+
+    let dir = workspace(&[
+        ("docs/guide.md", "# Guide\n\nInitial overview.\n"),
+        (
+            "src/feature.rs",
+            "pub fn feature_flag(enabled: bool) -> bool {\n    enabled\n}\n",
+        ),
+        (
+            "src/caller.rs",
+            "pub fn check() -> bool {\n    feature_flag(true)\n}\n",
+        ),
+    ]);
+    let root = dir.path();
+    let service = open(root, &[("watcher.mode", json!("off"))]).await;
+
+    let settled = wait_for_tier1_settled(&service, false).await;
+    assert_eq!(settled.tier, 1);
+    assert_eq!(settled.freshness, Freshness::Warming);
+
+    let before = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("before");
+    service.retain_snapshot(&before).expect("retain before");
+
+    std::fs::write(
+        root.join("src/feature.rs"),
+        "pub fn feature_flag(enabled: bool, fallback: bool) -> bool {\n    enabled || fallback\n}\n",
+    )
+    .expect("external rs write");
+    std::fs::write(
+        root.join("docs/guide.md"),
+        "# Guide\n\nMentions feature_flag here.\n",
+    )
+    .expect("external md write");
+    let after = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("after");
+
+    let report = service
+        .affected_candidates(&before, &after)
+        .await
+        .expect("affected_candidates");
+    assert!(!report.truncated);
+    assert!(
+        !report
+            .notes
+            .iter()
+            .any(|note| note.contains("scanned directly")),
+        "watcher-off Tier-1 index must use live corpus: {:?}",
+        report.notes
+    );
+    let blocking_paths: Vec<&str> = report.blocking.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(blocking_paths, vec!["src/caller.rs", "docs/guide.md"]);
+
+    let caller = &report.blocking[0];
+    assert_eq!(caller.kind, CandidateKind::Source);
+    assert_eq!(caller.disposition, CandidateDisposition::Blocking);
+    assert_eq!(caller.confidence, CandidateConfidence::Medium);
+    assert_eq!(caller.cause.symbol.as_deref(), Some("feature_flag"));
+    assert_eq!(
+        caller.cause.symbol_change,
+        Some(SymbolChangeKind::SignatureAndBodyChanged)
+    );
+    assert_eq!(caller.location.line, Some(2));
+    assert_eq!(caller.location.column, Some(5));
+
+    let doc = &report.blocking[1];
+    assert_eq!(doc.kind, CandidateKind::Doc);
+    assert_eq!(doc.disposition, CandidateDisposition::Blocking);
+    assert_eq!(doc.confidence, CandidateConfidence::Medium);
+    assert_eq!(doc.location.line, Some(3));
+    assert_eq!(doc.location.column, Some(10));
+
+    let fts = service
+        .index()
+        .fts("feature_flag", 10)
+        .expect("fts query after sync");
+    assert!(fts.rows.iter().any(|row| row.path == "docs/guide.md"));
+    let synced_feature = service
+        .index()
+        .file("src/feature.rs")
+        .expect("file query after sync");
+    assert_eq!(synced_feature.rows.len(), 1);
+    assert_eq!(
+        synced_feature.rows[0].content_hash,
+        after.manifest.entries["src/feature.rs"].digest
+    );
+
+    Arc::try_unwrap(service)
+        .ok()
+        .expect("sole handle")
+        .shutdown()
+        .await
+        .expect("clean shutdown");
+}

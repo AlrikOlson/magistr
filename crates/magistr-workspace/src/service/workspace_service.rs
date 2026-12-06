@@ -13,6 +13,10 @@ use super::{
     WorkspaceOpenError, WorkspaceOpenOptions, WorkspaceSession, journal_list,
 };
 use crate::{
+    affected_candidates::{
+        AffectedCandidatesOptions, AffectedCandidatesReport, LiveWorkspaceCorpus,
+        compute_affected_candidates,
+    },
     changed_symbols::{
         ChangedSymbolsReport, diff_snapshots, is_non_text_entry, is_sha256_hex, read_live_matching,
         symbol_language,
@@ -61,7 +65,7 @@ pub struct WorkspaceService {
     state_dir: PathBuf,
     policy: WorkspacePolicy,
     worker: Arc<WorkerSupervisor>,
-    index: WorkspaceIndex,
+    index: Arc<WorkspaceIndex>,
     journal: Mutex<JournalDb>,
     reads: ReadRecordStore,
     seal: ConfirmationSeal,
@@ -154,7 +158,7 @@ impl WorkspaceService {
         let languages = SourceLanguages::bundled();
         #[cfg(feature = "sandbox")]
         let extensions = compose_extensions(&policy, &root, &state_dir, &worker, &languages).await;
-        let index = WorkspaceIndex::start(
+        let index = Arc::new(WorkspaceIndex::start(
             root.clone(),
             state_dir.clone(),
             Arc::clone(&worker),
@@ -164,7 +168,7 @@ impl WorkspaceService {
                 languages: languages.clone(),
                 ..IndexOptions::default()
             },
-        )?;
+        )?);
         let trace = if tracing_enabled(policy.config()) {
             TraceRecorder::new(state_dir.join("trace.jsonl"))
         } else {
@@ -657,6 +661,57 @@ impl WorkspaceService {
         }))
     }
 
+    /// Identify workspace files potentially affected between `before` and `after`
+    /// using the default candidate-collection limits.
+    pub async fn affected_candidates(
+        &self,
+        before: &SourceSnapshot,
+        after: &SourceSnapshot,
+    ) -> Result<AffectedCandidatesReport, WorkspaceError> {
+        self.affected_candidates_with_options(before, after, &AffectedCandidatesOptions::default())
+            .await
+    }
+
+    /// Identify workspace files potentially affected between `before` and `after`
+    /// using explicit candidate-collection `options`.
+    pub async fn affected_candidates_with_options(
+        &self,
+        before: &SourceSnapshot,
+        after: &SourceSnapshot,
+        options: &AffectedCandidatesOptions,
+    ) -> Result<AffectedCandidatesReport, WorkspaceError> {
+        let changed = self.changed_symbols(before, after).await?;
+        let status = self.index.status();
+        if status.tier > 0 && status.generation > 0 && status.freshness != Freshness::Cold {
+            let changed_paths: Vec<String> =
+                changed.files.iter().map(|file| file.path.clone()).collect();
+            if !changed_paths.is_empty() {
+                self.index
+                    .sync_paths(&changed_paths)
+                    .await
+                    .map_err(|error| {
+                        WorkspaceError::new(ErrorKind::IndexUnavailable, error.to_string())
+                    })?;
+            }
+        }
+        let root = self.root.clone();
+        let index = Arc::clone(&self.index);
+        let after = after.clone();
+        let options = *options;
+        self.formatter_tasks
+            .spawn_blocking(move || {
+                let corpus = LiveWorkspaceCorpus::new(root, &index, &after)?;
+                compute_affected_candidates(&changed, &corpus, &options)
+            })
+            .await
+            .map_err(|error| {
+                WorkspaceError::new(
+                    ErrorKind::EngineUnavailable,
+                    format!("affected candidate check failed to finish: {error}"),
+                )
+            })?
+    }
+
     /// The truthful receipt of journal op `seq`, read from its resolved
     /// intent; `None` when no such op exists. The journal writer is borrowed
     /// only for the read.
@@ -740,18 +795,29 @@ impl WorkspaceService {
 
     /// Stop the index, reap the worker and release the lock. Nothing under
     /// the state directory is removed.
-    pub async fn shutdown(mut self) -> Result<(), WorkspaceError> {
+    pub async fn shutdown(self) -> Result<(), WorkspaceError> {
         // Handler lifetimes have ended before the host consumes this service,
         // so no new formatter can be admitted. Drain owned cancellation work
         // before a fallible index/worker shutdown or release of the OS lock.
         self.formatter_tasks.close();
         self.formatter_tasks.wait().await;
-        self.index.shutdown().await.map_err(|error| {
-            WorkspaceError::new(
-                crate::contracts::ErrorKind::EngineUnavailable,
-                error.to_string(),
-            )
-        })?;
+        match Arc::try_unwrap(self.index) {
+            Ok(mut index) => index.shutdown().await.map_err(|error| {
+                WorkspaceError::new(
+                    crate::contracts::ErrorKind::EngineUnavailable,
+                    error.to_string(),
+                )
+            })?,
+            Err(shared) => {
+                return Err(WorkspaceError::new(
+                    crate::contracts::ErrorKind::EngineUnavailable,
+                    format!(
+                        "workspace index still has {} active handle(s) during shutdown",
+                        Arc::strong_count(&shared)
+                    ),
+                ));
+            }
+        }
         self.worker
             .shutdown()
             .await

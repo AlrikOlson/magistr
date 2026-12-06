@@ -23,6 +23,7 @@ const VERSION: i64 = 1;
 const MAX_ROWS: usize = 1000;
 const MAX_QUERY_BYTES: usize = 1024;
 const METADATA_COLUMNS: &str = "f.path,f.language,f.size,f.mtime_ms,f.mode,f.content_hash,f.junk";
+const SYMBOL_COLUMNS: &str = "s.name,s.kind,s.start_line,s.start_col,s.end_line,s.detail,s.doc";
 const SCHEMA: &[(&str, &str)] = &[
     (
         "meta",
@@ -213,7 +214,50 @@ impl IndexCache {
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        Ok(self.db.prepare_cached(&format!("SELECT {METADATA_COLUMNS},s.name,s.kind,s.start_line,s.start_col,s.end_line,s.detail,s.doc FROM symbols s JOIN files f ON f.path=s.path WHERE s.name LIKE ?1 ESCAPE '\\' COLLATE NOCASE ORDER BY s.name COLLATE NOCASE,s.path,s.start_line,s.start_col LIMIT ?2"))?.query_map(params![prefix,bounded(limit)], |row| Ok(CachedSymbol { file: metadata_row(row)?, symbol: symbol_row(row, 7)? }))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(self
+            .db
+            .prepare_cached(&format!(
+                "SELECT {METADATA_COLUMNS},{SYMBOL_COLUMNS} FROM symbols s JOIN files f ON f.path=s.path WHERE s.name LIKE ?1 ESCAPE '\\' COLLATE NOCASE ORDER BY s.name COLLATE NOCASE,s.path,s.start_line,s.start_col LIMIT ?2"
+            ))?
+            .query_map(params![prefix, bounded(limit)], cached_symbol_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Exact case-sensitive symbol definitions matching `name` (bare or
+    /// qualified `Owner::member`), ordered by path and source position.
+    pub fn symbol_definitions(
+        &self,
+        name: &str,
+        limit: usize,
+    ) -> Result<Vec<CachedSymbol>, CacheError> {
+        validate_query(name)?;
+        if name.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<CachedSymbol> = if name.contains("::") {
+            self.db
+                .prepare_cached(&format!(
+                    "SELECT {METADATA_COLUMNS},{SYMBOL_COLUMNS} FROM symbols s JOIN files f ON f.path=s.path WHERE s.name=?1 ORDER BY s.path,s.start_line,s.start_col LIMIT ?2"
+                ))?
+                .query_map(params![name, bounded(limit)], cached_symbol_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .filter(|row| row.symbol.name == name)
+                .collect()
+        } else {
+            let glob = format!("*::{}", escape_glob(name));
+            let suffix = format!("::{name}");
+            self.db
+                .prepare_cached(&format!(
+                    "SELECT {METADATA_COLUMNS},{SYMBOL_COLUMNS} FROM symbols s JOIN files f ON f.path=s.path WHERE (s.name=?1 OR s.name GLOB ?2) ORDER BY s.path,s.start_line,s.start_col LIMIT ?3"
+                ))?
+                .query_map(params![name, glob, bounded(limit)], cached_symbol_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .filter(|row| row.symbol.name == name || row.symbol.name.ends_with(&suffix))
+                .collect()
+        };
+        Ok(rows)
     }
 
     /// Literal FTS phrase candidates — the first `limit` matches in index
@@ -317,6 +361,26 @@ fn validate_query(query: &str) -> Result<(), CacheError> {
         ));
     }
     Ok(())
+}
+
+fn escape_glob(query: &str) -> String {
+    let mut escaped = String::with_capacity(query.len());
+    for ch in query.chars() {
+        match ch {
+            '[' => escaped.push_str("[[]"),
+            '*' => escaped.push_str("[*]"),
+            '?' => escaped.push_str("[?]"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+fn cached_symbol_row(row: &Row<'_>) -> rusqlite::Result<CachedSymbol> {
+    Ok(CachedSymbol {
+        file: metadata_row(row)?,
+        symbol: symbol_row(row, 7)?,
+    })
 }
 
 fn metadata_row(row: &Row<'_>) -> rusqlite::Result<IndexedFile> {
