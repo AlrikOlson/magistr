@@ -132,6 +132,9 @@ impl ProjectUpgrade {
     }
 
     fn claude_settings(before: &str) -> Result<Option<String>> {
+        if !before.contains("magistr-guard.sh") || before.contains("{{mcp_permissions}}") {
+            return Ok(None);
+        }
         let mut doc: serde_json::Value = serde_json::from_str(before)?;
         let Some(hooks) = doc
             .get_mut("hooks")

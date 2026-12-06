@@ -526,3 +526,44 @@ fn upgrade_keeps_uncustomized_claude_files_clean_for_repair_and_ignores_unrelate
     ProjectUpgrade::apply(codex_dir.path()).unwrap();
     assert!(!codex_dir.path().join(".claude").exists());
 }
+
+#[test]
+fn claude_settings_upgrade_skips_non_magistr_and_unrendered_templates_but_rejects_corrupt_magistr_json()
+ {
+    for non_magistr in ["old", r#"{ /* comment */ "hooks": {} }"#] {
+        assert_eq!(
+            ProjectUpgrade::content(".claude/settings.json", non_magistr).unwrap(),
+            None,
+            "non-Magistr settings `{non_magistr}` should be skipped"
+        );
+    }
+
+    let unrendered = include_str!("../../templates/settings.json.tmpl");
+    assert!(unrendered.contains("{{mcp_permissions}}"));
+    assert!(unrendered.contains("magistr-guard.sh"));
+    assert_eq!(
+        ProjectUpgrade::content(".claude/settings.json", unrendered).unwrap(),
+        None,
+        "unrendered template settings should be skipped"
+    );
+
+    let corrupt =
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"magistr-guard.sh stop"}}]}"#;
+    assert!(
+        ProjectUpgrade::content(".claude/settings.json", corrupt).is_err(),
+        "malformed JSON referencing magistr-guard.sh must fail closed"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::write(
+        root.join(".claude/settings.json"),
+        r#"{ /* comment */ "hooks": {} }"#,
+    )
+    .unwrap();
+    assert!(ProjectUpgrade::plan(root).unwrap().files.is_empty());
+
+    std::fs::write(root.join(".claude/settings.json"), corrupt).unwrap();
+    assert!(ProjectUpgrade::plan(root).is_err());
+}
