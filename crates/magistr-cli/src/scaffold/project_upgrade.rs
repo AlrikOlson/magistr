@@ -58,6 +58,8 @@ impl ProjectUpgrade {
                 server["args"] = toml_edit::value(args.into_iter().collect::<toml_edit::Array>());
                 Ok(Some(doc.to_string()))
             }
+            ".claude/settings.json" => Self::claude_settings(before),
+            ".claude/hooks/magistr-guard.sh" => Ok(Self::hook_guard(before)),
             _ => Ok(None),
         }
     }
@@ -129,9 +131,53 @@ impl ProjectUpgrade {
         Some(upgraded)
     }
 
+    fn claude_settings(before: &str) -> Result<Option<String>> {
+        let mut doc: serde_json::Value = serde_json::from_str(before)?;
+        let Some(hooks) = doc
+            .get_mut("hooks")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            return Ok(None);
+        };
+        let Some(prefix) = find_guard_hook_prefix(hooks) else {
+            return Ok(None);
+        };
+        let mut changed = false;
+        if ensure_user_prompt_submit_hook(hooks, &prefix)? {
+            changed = true;
+        }
+        if ensure_post_tool_use_read_hook(hooks, &prefix)? {
+            changed = true;
+        }
+        Ok(changed.then(|| {
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&doc).expect("JSON value")
+            )
+        }))
+    }
+
+    fn hook_guard(before: &str) -> Option<String> {
+        let latest = super::hook_guard_source().replace("\r\n", "\n");
+        let normalized = before.replace("\r\n", "\n");
+        if normalized == latest {
+            return None;
+        }
+        let recognized = normalized.starts_with("#!/bin/sh")
+            && normalized.contains("# magistr guard hook")
+            && normalized.contains("\"$bin\" guard \"$event\"");
+        recognized.then_some(latest)
+    }
+
     pub(crate) fn plan(root: &Path) -> Result<ChangePlan> {
         let mut plan = ChangePlan::new(AdminOperation::Repair);
-        for path in [".magistr/project.json", ".mcp.json", ".codex/config.toml"] {
+        for path in [
+            ".magistr/project.json",
+            ".mcp.json",
+            ".codex/config.toml",
+            ".claude/settings.json",
+            ".claude/hooks/magistr-guard.sh",
+        ] {
             let before = super::read_target(root, path)
                 .map_err(|e| MagistrError::Config(format!("{path}: {e}")))?;
             if let Some(before) = before
@@ -226,6 +272,163 @@ impl ProjectUpgrade {
             None => Ok(()),
         }
     }
+}
+
+fn find_guard_hook_prefix(hooks: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    for entries in hooks.values() {
+        let Some(groups) = entries.as_array() else {
+            continue;
+        };
+        for group in groups {
+            let Some(items) = group.get("hooks").and_then(serde_json::Value::as_array) else {
+                continue;
+            };
+            for hook in items {
+                let is_command = hook
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none_or(|kind| kind == "command");
+                if !is_command {
+                    continue;
+                }
+                let Some(command) = hook.get("command").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                if let Some(prefix) = guard_script_prefix(command) {
+                    return Some(prefix.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn guard_script_prefix(command: &str) -> Option<&str> {
+    let needle = "magistr-guard.sh";
+    let idx = command.find(needle)?;
+    let end = idx + needle.len();
+    let before_ok = idx == 0
+        || matches!(
+            command.as_bytes()[idx - 1],
+            b'/' | b'\\' | b' ' | b'\t' | b'"' | b'\''
+        );
+    let after = &command[end..];
+    if !before_ok {
+        return None;
+    }
+    if after.is_empty() || after.starts_with(char::is_whitespace) {
+        return Some(&command[..end]);
+    }
+    if (after.starts_with('"') || after.starts_with('\''))
+        && (after.len() == 1 || after[1..].starts_with(char::is_whitespace))
+    {
+        return Some(&command[..end + 1]);
+    }
+    None
+}
+
+fn is_guard_event_command(hook: &serde_json::Value, event: &str) -> bool {
+    let is_command = hook
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .is_none_or(|kind| kind == "command");
+    if !is_command {
+        return false;
+    }
+    let Some(command) = hook.get("command").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    let trimmed = command.trim_end();
+    trimmed.ends_with(&format!("magistr-guard.sh {event}"))
+        || trimmed.ends_with(&format!("magistr-guard.sh\" {event}"))
+        || trimmed.ends_with(&format!("magistr-guard.sh' {event}"))
+}
+
+fn hook_group_array_mut<'a>(
+    hooks: &'a mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<&'a mut Vec<serde_json::Value>> {
+    let entry = hooks
+        .entry(key)
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    if entry.is_null() {
+        *entry = serde_json::Value::Array(Vec::new());
+    }
+    entry.as_array_mut().ok_or_else(|| {
+        MagistrError::Config(format!(
+            "Expected hooks.{key} in .claude/settings.json to be an array"
+        ))
+    })
+}
+
+fn ensure_user_prompt_submit_hook(
+    hooks: &mut serde_json::Map<String, serde_json::Value>,
+    prefix: &str,
+) -> Result<bool> {
+    let present = hooks
+        .get("UserPromptSubmit")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|groups| {
+            groups.iter().any(|group| {
+                group
+                    .get("hooks")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|items| items.iter().any(|h| is_guard_event_command(h, "turn")))
+            })
+        });
+    if present {
+        return Ok(false);
+    }
+    let groups = hook_group_array_mut(hooks, "UserPromptSubmit")?;
+    groups.push(serde_json::json!({
+        "hooks": [
+            {
+                "type": "command",
+                "command": format!("{prefix} turn"),
+                "timeout": 15,
+            }
+        ]
+    }));
+    Ok(true)
+}
+
+fn matcher_covers_read(matcher: Option<&str>) -> bool {
+    matcher.is_some_and(|m| m == "Read" || m.split('|').any(|part| part.trim() == "Read"))
+}
+
+fn ensure_post_tool_use_read_hook(
+    hooks: &mut serde_json::Map<String, serde_json::Value>,
+    prefix: &str,
+) -> Result<bool> {
+    let present = hooks
+        .get("PostToolUse")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|groups| {
+            groups.iter().any(|group| {
+                matcher_covers_read(group.get("matcher").and_then(serde_json::Value::as_str))
+                    && group
+                        .get("hooks")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|items| {
+                            items.iter().any(|h| is_guard_event_command(h, "read"))
+                        })
+            })
+        });
+    if present {
+        return Ok(false);
+    }
+    let groups = hook_group_array_mut(hooks, "PostToolUse")?;
+    groups.push(serde_json::json!({
+        "matcher": "Read",
+        "hooks": [
+            {
+                "type": "command",
+                "command": format!("{prefix} read"),
+                "timeout": 15,
+            }
+        ]
+    }));
+    Ok(true)
 }
 
 #[cfg(test)]

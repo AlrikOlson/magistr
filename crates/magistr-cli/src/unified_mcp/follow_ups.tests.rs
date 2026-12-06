@@ -100,17 +100,45 @@ fn eval_single_call_script(src: &str) -> Value {
         .expect("composition script must terminate history array");
     let history: Vec<Value> =
         serde_json::from_str(&src[start..end]).expect("parse composition history");
-    if let Some(first) = history.first() {
-        return json!({ "kind": "done", "value": first["result"].clone() });
+
+    let body_start = src
+        .find("const value = (function(magistr, workspace) {\n")
+        .map(|idx| idx + "const value = (function(magistr, workspace) {\n".len())
+        .expect("composition script user body start");
+    let body_end = src[body_start..]
+        .find("\n    })(magistr, undefined);")
+        .map(|offset| body_start + offset)
+        .expect("composition script user body end");
+    let body = &src[body_start..body_end];
+
+    let mut calls = Vec::new();
+    let mut cursor = 0;
+    while let Some(found) = body[cursor..].find("magistr.call(\"") {
+        let op_start = cursor + found + "magistr.call(\"".len();
+        let op_end = body[op_start..]
+            .find("\", ")
+            .map(|offset| op_start + offset)
+            .expect("operation quote");
+        let op = &body[op_start..op_end];
+        let args_start = op_end + 3;
+        let args_end = body[args_start..]
+            .find(");")
+            .map(|offset| args_start + offset)
+            .expect("call closing");
+        let args: Value =
+            serde_json::from_str(&body[args_start..args_end]).expect("call args json");
+        calls.push(json!({ "kind": "call", "operation": op, "arguments": args }));
+        cursor = args_end + 2;
     }
-    let marker = "return magistr.call(\"";
-    let call_start = src.find(marker).expect("single magistr.call") + marker.len();
-    let op_end = src[call_start..].find("\", ").expect("operation quote") + call_start;
-    let op = &src[call_start..op_end];
-    let args_start = op_end + 3;
-    let args_end = src[args_start..].find(");").expect("call closing") + args_start;
-    let args: Value = serde_json::from_str(&src[args_start..args_end]).expect("call args json");
-    json!({ "kind": "call", "operation": op, "arguments": args })
+
+    if let Some(next_call) = calls.get(history.len()) {
+        return next_call.clone();
+    }
+    let final_value = history
+        .last()
+        .map(|entry| entry["result"].clone())
+        .unwrap_or(Value::Null);
+    json!({ "kind": "done", "value": final_value })
 }
 
 fn write_rel(root: &Path, rel: &str, content: &str) {
@@ -296,6 +324,7 @@ async fn spawn_unified_client(
         catalog: Arc::new(tokio::sync::RwLock::new(catalog)),
         session_id: session_id.to_owned(),
         follow_up_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+        fallback_snapshots: Arc::default(),
         access: Access::Full,
         forward,
         info,
@@ -523,6 +552,365 @@ async fn unified_mcp_follow_up_bridge_enforces_watermarks_clearances_and_session
         Some(true),
         "step-a should finish once blocking follow-ups are cleared/dismissed: {:?}",
         client::value(&finish_ok)
+    );
+
+    h.shutdown().await;
+}
+
+fn assert_structured_and_primary_content_preserved(result: &CallToolResult) {
+    let structured = result
+        .structured_content
+        .as_ref()
+        .expect("structured_content must remain present");
+    let primary = result.content[0]
+        .as_text()
+        .expect("content[0] must remain text");
+    let parsed: Value = serde_json::from_str(&primary.text).expect("content[0] JSON");
+    assert_eq!(parsed, *structured, "content[0] must stay untouched");
+}
+
+#[tokio::test]
+async fn unified_mcp_delivers_edit_follow_ups_and_single_line_count_changes() {
+    let h = BridgeHarness::start().await;
+
+    // Internal custom requests must stay inaccessible through unified Service,
+    // while workspace_mcp exposes recordExternalRead and observeOutsideChanges directly.
+    for hidden in [
+        "magistr/recordExternalRead",
+        "magistr/observeOutsideChanges",
+        "magistr/runFollowUpReport",
+    ] {
+        let err = h
+            .client_a
+            .peer()
+            .send_request(ClientRequest::CustomRequest(CustomRequest::new(
+                hidden,
+                Some(json!({})),
+            )))
+            .await
+            .expect_err("internal custom request must not be exposed on unified server");
+        assert!(
+            err.to_string().contains("METHOD_NOT_FOUND") || err.to_string().contains("-32601"),
+            "unexpected error for {hidden}: {err:?}"
+        );
+    }
+
+    let outside_init = h
+        .ws_client
+        .peer()
+        .send_request(ClientRequest::CustomRequest(CustomRequest::new(
+            "magistr/observeOutsideChanges",
+            None,
+        )))
+        .await
+        .expect("observeOutsideChanges on workspace_mcp");
+    assert!(matches!(outside_init, ServerResult::CustomResult(_)));
+
+    // 1. Even before any open run or active step, an edit still delivers its follow-up list.
+    // First edit on notes.txt seeds fallback_snapshots[sess-a]; subsequent edit detects changes
+    // since that baseline without requiring a worker binary for .rs parse verification.
+    let prime_edit = call_tool(
+        &h.client_a,
+        "edit",
+        json!({
+            "op": "replace_text",
+            "file": "notes.txt",
+            "old": "initial",
+            "new": "primed",
+            "autoApply": true
+        }),
+    )
+    .await;
+    assert_ne!(prime_edit.is_error, Some(true), "{prime_edit:?}");
+    assert_eq!(prime_edit.content.len(), 1);
+
+    write_rel(
+        &h.root.root,
+        "src/lib.rs",
+        "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn compute(x: i32, delta: i32) -> i32 {\n    x + delta\n}\n",
+    );
+    let pre_run_edit = call_tool(
+        &h.client_a,
+        "edit",
+        json!({
+            "op": "replace_text",
+            "file": "notes.txt",
+            "old": "primed",
+            "new": "pre-run",
+            "autoApply": true
+        }),
+    )
+    .await;
+    assert_ne!(pre_run_edit.is_error, Some(true), "{pre_run_edit:?}");
+    assert_structured_and_primary_content_preserved(&pre_run_edit);
+    assert_eq!(
+        pre_run_edit.content.len(),
+        2,
+        "pre-run edit should append follow-ups: {:?}",
+        pre_run_edit.content
+    );
+    let pre_run_text = &pre_run_edit.content[1].as_text().expect("block 1").text;
+    assert!(pre_run_text.contains("tests/lib_test.rs"), "{pre_run_text}");
+    assert!(
+        pre_run_text.contains("src/caller.rs:1:17"),
+        "{pre_run_text}"
+    );
+
+    // 2. Open run, add step-a, start step-a, then edit (0 -> 2 open follow-ups).
+    assert_ne!(
+        call_tool(
+            &h.client_a,
+            "execute",
+            json!({ "source": "return magistr.call(\"run_open\", {\"description\": \"Verify reply delivery\"});" }),
+        )
+        .await
+        .is_error,
+        Some(true)
+    );
+    assert_ne!(
+        call_tool(
+            &h.client_a,
+            "arrange_steps",
+            json!({ "action": "add", "step_id": "step-a", "title": "Delivery step", "step_type": "implement" }),
+        )
+        .await
+        .is_error,
+        Some(true)
+    );
+    assert_ne!(
+        call_tool(&h.client_a, "start_step", json!({ "step_id": "step-a" }))
+            .await
+            .is_error,
+        Some(true)
+    );
+
+    write_rel(
+        &h.root.root,
+        "src/lib.rs",
+        "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn compute(x: i32, step: i32) -> i32 {\n    x + step\n}\n",
+    );
+    let edit_res = call_tool(
+        &h.client_a,
+        "edit",
+        json!({
+            "op": "replace_text",
+            "file": "notes.txt",
+            "old": "pre-run",
+            "new": "in-step",
+            "autoApply": true
+        }),
+    )
+    .await;
+    assert_ne!(edit_res.is_error, Some(true), "{edit_res:?}");
+    assert_structured_and_primary_content_preserved(&edit_res);
+    assert_eq!(edit_res.content.len(), 2);
+    let edit_block = &edit_res.content[1].as_text().expect("edit follow-ups").text;
+    assert!(
+        edit_block.starts_with(
+            "Follow-ups from this edit (2 total, 2 required before finishing the step):"
+        ),
+        "{edit_block}"
+    );
+    assert!(
+        edit_block.contains("tests/lib_test.rs [required]:"),
+        "{edit_block}"
+    );
+    assert!(
+        edit_block.contains("src/caller.rs:1:17 [required]:"),
+        "{edit_block}"
+    );
+    assert!(edit_block.contains("mentions `compute`"), "{edit_block}");
+
+    // 3. Subsequent non-edit replies with unchanged count (2 -> 2) stay silent.
+    let disc_2 = call_tool(&h.client_a, "discover", json!({})).await;
+    assert_ne!(disc_2.is_error, Some(true));
+    assert_eq!(disc_2.content.len(), 1, "unchanged count must be silent");
+
+    let prog_2 = call_tool(
+        &h.client_a,
+        "record_progress",
+        json!({ "step_id": "step-a", "description": "Checked state" }),
+    )
+    .await;
+    assert_ne!(prog_2.is_error, Some(true));
+    assert_eq!(prog_2.content.len(), 1, "unchanged count must be silent");
+
+    let exec_2 = call_tool(
+        &h.client_a,
+        "execute",
+        json!({ "source": "return magistr.call(\"run_status\", {});" }),
+    )
+    .await;
+    assert_ne!(exec_2.is_error, Some(true));
+    assert_eq!(exec_2.content.len(), 1, "unchanged count must be silent");
+
+    // 4. Read tests/lib_test.rs -> clears 2 -> 1 -> single-line count notice.
+    let read_1 = call_tool(&h.client_a, "read", json!({ "file": "tests/lib_test.rs" })).await;
+    assert_ne!(read_1.is_error, Some(true));
+    assert_structured_and_primary_content_preserved(&read_1);
+    assert_eq!(
+        read_1.content.len(),
+        2,
+        "read clearing follow-up emits count line"
+    );
+    let line_1 = &read_1.content[1].as_text().expect("count line 1").text;
+    assert!(
+        !line_1.contains('\n'),
+        "count notice must be one line: {line_1}"
+    );
+    assert_eq!(
+        line_1,
+        "Follow-ups: 1 open (1 required before finishing the step)."
+    );
+
+    // 5. Next reply with 1 -> 1 stays silent.
+    let disc_1 = call_tool(&h.client_a, "discover", json!({})).await;
+    assert_eq!(disc_1.content.len(), 1, "unchanged 1 -> 1 must be silent");
+
+    // 6. External read on src/caller.rs via workspace_mcp -> next Magistr reply reconciles 1 -> 0
+    //    and emits the single-line all-handled notice.
+    let ext_read = h
+        .ws_client
+        .peer()
+        .send_request(ClientRequest::CustomRequest(CustomRequest::new(
+            "magistr/recordExternalRead",
+            Some(json!({
+                "session_ids": ["sess-a"],
+                "path": "src/caller.rs"
+            })),
+        )))
+        .await
+        .expect("recordExternalRead on workspace_mcp");
+    let ServerResult::CustomResult(ext_val) = ext_read else {
+        panic!("expected CustomResult");
+    };
+    assert_eq!(ext_val.0["recorded"], true);
+
+    let prog_0 = call_tool(
+        &h.client_a,
+        "record_progress",
+        json!({ "step_id": "step-a", "description": "Read caller externally" }),
+    )
+    .await;
+    assert_ne!(prog_0.is_error, Some(true));
+    assert_eq!(prog_0.content.len(), 2, "1 -> 0 clearance emits count line");
+    let line_0 = &prog_0.content[1].as_text().expect("count line 0").text;
+    assert!(
+        !line_0.contains('\n'),
+        "count notice must be one line: {line_0}"
+    );
+    assert_eq!(line_0, "Follow-ups: 0 open (all handled).");
+
+    // 7. Next reply with 0 -> 0 stays silent.
+    let disc_0 = call_tool(&h.client_a, "discover", json!({})).await;
+    assert_eq!(disc_0.content.len(), 1, "unchanged 0 -> 0 must be silent");
+
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn unified_mcp_edit_follow_up_delivery_works_inside_execute_and_respects_bounds() {
+    let h = BridgeHarness::start().await;
+    for idx in 1..=12 {
+        write_rel(
+            &h.root.root,
+            &format!("src/caller_{idx:02}.rs"),
+            &format!(
+                "use crate::lib::compute;\n\npub fn run_compute_{idx:02}() -> i32 {{\n    compute({idx})\n}}\n"
+            ),
+        );
+    }
+
+    assert_ne!(
+        call_tool(
+            &h.client_a,
+            "execute",
+            json!({ "source": "return magistr.call(\"run_open\", {\"description\": \"Verify execute delivery\"});" }),
+        )
+        .await
+        .is_error,
+        Some(true)
+    );
+    assert_ne!(
+        call_tool(
+            &h.client_a,
+            "arrange_steps",
+            json!({ "action": "add", "step_id": "step-a", "title": "Execute delivery", "step_type": "implement" }),
+        )
+        .await
+        .is_error,
+        Some(true)
+    );
+    assert_ne!(
+        call_tool(&h.client_a, "start_step", json!({ "step_id": "step-a" }))
+            .await
+            .is_error,
+        Some(true)
+    );
+
+    write_rel(
+        &h.root.root,
+        "src/lib.rs",
+        "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn compute(x: i32, delta: i32) -> i32 {\n    x + delta\n}\n",
+    );
+    let exec_edit = call_tool(
+        &h.client_a,
+        "execute",
+        json!({
+            "source": "return magistr.call(\"edit\", {\"op\": \"replace_text\", \"file\": \"notes.txt\", \"old\": \"initial\", \"new\": \"step-one\", \"autoApply\": true});"
+        }),
+    )
+    .await;
+    assert_ne!(exec_edit.is_error, Some(true), "{exec_edit:?}");
+    assert_structured_and_primary_content_preserved(&exec_edit);
+    let exec_val = client::value(&exec_edit);
+    assert_eq!(exec_val["ok"], true);
+    assert_eq!(exec_val["receipts"].as_array().map(Vec::len), Some(1));
+    assert_eq!(exec_edit.content.len(), 2);
+
+    let bounded_text = &exec_edit.content[1].as_text().expect("bounded block").text;
+    assert!(
+        bounded_text.len() <= DEFAULT_EDIT_FOLLOW_UP_MAX_BYTES,
+        "follow-up block exceeded max bytes ({}): {}",
+        bounded_text.len(),
+        bounded_text
+    );
+    let item_lines = bounded_text
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .count();
+    assert!(
+        item_lines <= DEFAULT_EDIT_FOLLOW_UP_MAX_ITEMS,
+        "expected at most {DEFAULT_EDIT_FOLLOW_UP_MAX_ITEMS} items, got {item_lines}: {bounded_text}"
+    );
+    assert!(
+        bounded_text.contains("... and ") && bounded_text.contains(" more follow-up(s)"),
+        "expected omitted remainder footer: {bounded_text}"
+    );
+
+    // Multi-call execute: edit + read tests/lib_test.rs inside one composition call.
+    write_rel(
+        &h.root.root,
+        "src/lib.rs",
+        "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn compute(x: i32, factor: i32) -> i32 {\n    x + factor\n}\n",
+    );
+    let exec_multi = call_tool(
+        &h.client_a,
+        "execute",
+        json!({
+            "source": "magistr.call(\"edit\", {\"op\": \"replace_text\", \"file\": \"notes.txt\", \"old\": \"step-one\", \"new\": \"step-two\", \"autoApply\": true}); return magistr.call(\"read\", {\"file\": \"tests/lib_test.rs\"});"
+        }),
+    )
+    .await;
+    assert_ne!(exec_multi.is_error, Some(true), "{exec_multi:?}");
+    assert_structured_and_primary_content_preserved(&exec_multi);
+    let multi_val = client::value(&exec_multi);
+    assert_eq!(multi_val["receipts"].as_array().map(Vec::len), Some(2));
+    assert_eq!(exec_multi.content.len(), 2);
+    let multi_text = &exec_multi.content[1].as_text().expect("multi block").text;
+    assert!(
+        !multi_text.contains("tests/lib_test.rs"),
+        "tests/lib_test.rs was read in the same execute call and should be pruned: {multi_text}"
     );
 
     h.shutdown().await;

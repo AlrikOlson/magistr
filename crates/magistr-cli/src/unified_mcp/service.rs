@@ -1,6 +1,7 @@
 //! Public transport composition. Each native bridge keeps its own owner admission
 //! and reconnects only on the next request, never by replaying an in-flight effect.
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -35,18 +36,23 @@ pub(super) struct Service {
     pub catalog: Arc<tokio::sync::RwLock<Catalog>>,
     pub session_id: String,
     pub follow_up_sync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub fallback_snapshots: Arc<tokio::sync::Mutex<BTreeMap<String, Value>>>,
     pub(super) access: super::Access,
     pub(super) forward: ForwardClient,
     pub(super) info: ServerConfig,
 }
 
-struct NativeConnection {
+pub(crate) struct NativeConnection {
     client: RunningService<RoleClient, ForwardClient>,
     bridge: JoinHandle<eyre::Result<()>>,
 }
 
 impl NativeConnection {
-    async fn open(
+    pub(crate) async fn open_owner(root: PathBuf, owner: Owner) -> eyre::Result<Self> {
+        Self::open(root, owner, ForwardClient::default(), Vec::new()).await
+    }
+
+    pub(crate) async fn open(
         root: PathBuf,
         owner: Owner,
         forward: ForwardClient,
@@ -73,7 +79,11 @@ impl NativeConnection {
         }
     }
 
-    async fn close(self) -> eyre::Result<()> {
+    pub(crate) fn peer(&self) -> &Peer<RoleClient> {
+        self.client.peer()
+    }
+
+    pub(crate) async fn close(self) -> eyre::Result<()> {
         self.client.cancel().await?;
         self.bridge.await?
     }
@@ -147,6 +157,7 @@ async fn serve(
         catalog: Arc::new(tokio::sync::RwLock::new(catalog)),
         session_id,
         follow_up_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+        fallback_snapshots: Arc::default(),
         access,
         forward,
         info,
@@ -183,11 +194,12 @@ impl Service {
         *self.catalog.write().await = Catalog::new(workflow, workspace)?;
         Ok(())
     }
-    pub async fn invoke(
+    pub(super) async fn invoke_with_delivery(
         &self,
         name: &str,
         args: Value,
         context: &RequestContext<RoleServer>,
+        tracker: &mut follow_ups::DeliveryTracker,
     ) -> Result<CallToolResult, ErrorData> {
         if !self.access.permits(name, &args) {
             return Err(ErrorData::invalid_params(
@@ -199,7 +211,7 @@ impl Service {
             ));
         }
         let operation = self.catalog.read().await.operation(name)?.clone();
-        follow_ups::call_with_sync(self, &operation, args, context).await
+        follow_ups::call_with_sync(self, &operation, args, context, tracker).await
     }
 
     pub(super) fn forwarded_meta(&self, context: &RequestContext<RoleServer>) -> RequestMetaObject {
@@ -281,14 +293,13 @@ impl ServerHandler for Service {
     ) -> Result<CallToolResponse, ErrorData> {
         let _ = self.forward.outer.set(context.peer.clone());
         let args = Value::Object(request.arguments.unwrap_or_default());
-        match request.name.as_ref() {
+        let mut tracker = follow_ups::DeliveryTracker::default();
+        let mut result = match request.name.as_ref() {
             "discover" => {
                 self.refresh_catalog().await?;
-                Ok(response(self.catalog.read().await.discover(&args)?, false).into())
+                response(self.catalog.read().await.discover(&args)?, false)
             }
-            "execute" => composition::execute(self, &args, &context)
-                .await
-                .map(Into::into),
+            "execute" => composition::execute(self, &args, &context, &mut tracker).await?,
             name => {
                 let allow_app_entrypoint = AppViews::request_supports_mcp_apps(&context)
                     && AppViews::is_app_entrypoint_tool(name);
@@ -299,9 +310,12 @@ impl ServerHandler for Service {
                         None,
                     ));
                 }
-                self.invoke(name, args, &context).await.map(Into::into)
+                self.invoke_with_delivery(name, args, &context, &mut tracker)
+                    .await?
             }
-        }
+        };
+        follow_ups::finalize_reply(self, &context, &tracker, &mut result).await;
+        Ok(result.into())
     }
     async fn list_resources(
         &self,

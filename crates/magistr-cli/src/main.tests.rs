@@ -1257,15 +1257,19 @@ fn command_dispatch_routes_to_correct_module() {
 // ── guard (skill-hook-claims) ──────────────────────────────────────
 
 #[test]
-fn cli_parses_guard_stop_and_commit() {
-    for (word, expect) in [
-        ("stop", cli::GuardEvent::Stop),
-        ("commit", cli::GuardEvent::Commit),
+fn cli_parses_guard_events() {
+    for (word, expect, hook_name) in [
+        ("stop", cli::GuardEvent::Stop, "Stop"),
+        ("commit", cli::GuardEvent::Commit, "PreToolUse:Bash"),
+        ("write", cli::GuardEvent::Write, "PreToolUse:Edit|Write"),
+        ("turn", cli::GuardEvent::Turn, "UserPromptSubmit"),
+        ("read", cli::GuardEvent::Read, "PostToolUse:Read"),
     ] {
         let parsed = parse_cli(["magistr", "guard", word, "/tmp/p"]).unwrap();
         match parsed.command.unwrap() {
             cli::Command::Guard { event, dir } => {
                 assert_eq!(event, expect);
+                assert_eq!(event.hook_name(), hook_name);
                 assert_eq!(dir, std::path::PathBuf::from("/tmp/p"));
             }
             other => panic!("expected Guard, got {other:?}"),

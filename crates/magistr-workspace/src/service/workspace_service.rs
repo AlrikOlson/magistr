@@ -30,7 +30,11 @@ use crate::{
     diagnostics::{JournalRow, TraceRecorder},
     execution::{ProcessExecutor, RunInput, RunRow, WorkspaceRun},
     file_content::FileContent,
-    follow_up_sync::{FollowUpSyncInput, FollowUpSyncOutput, observe as follow_up_observe},
+    follow_up_sync::{
+        ExternalReadInput, ExternalReadOutput, FollowUpSyncInput, FollowUpSyncOutput,
+        OutsideChangesInput, OutsideChangesOutput, observe as follow_up_observe,
+        outside as follow_up_outside,
+    },
     index::{
         IndexOptions, WorkspaceIndex,
         watch::{NetworkDetection, WatchMode},
@@ -43,7 +47,7 @@ use crate::{
     },
     read_record::{
         ReadQueryMatch, ReadQueryRange, ReadRecordOptions, ReadRecordStats, ReadRecordStore,
-        RecordedRead, from_read_response, from_search_response,
+        RecordedRead, from_read_response, from_search_response, normalize_path,
     },
     snapshot::{
         ChangeKind, EntryKind, ManifestEntry, MutationReceipt, SelectionPolicy, SnapshotBlobStore,
@@ -95,6 +99,7 @@ pub struct WorkspaceService {
     resolver_specs: Vec<crate::extensions::LanguageServerSpec>,
     #[cfg(feature = "sandbox")]
     interpreter: Option<crate::commands::ScriptInterpreter>,
+    turn_cursor_lock: Mutex<()>,
     lock: ServerLock,
     _lifecycle_lock: Option<std::fs::File>,
 }
@@ -176,7 +181,7 @@ impl WorkspaceService {
             TraceRecorder::disabled()
         };
         let notes = workspace_notes(&journal, &detection, policy.config());
-        Ok(Self {
+        let service = Self {
             executor: ProcessExecutor::new(root.clone()),
             root,
             state_dir,
@@ -204,9 +209,29 @@ impl WorkspaceService {
             resolver_specs: extensions.specs,
             #[cfg(feature = "sandbox")]
             interpreter: options.interpreter,
+            turn_cursor_lock: Mutex::new(()),
             lock,
             _lifecycle_lock: lifecycle_lock,
-        })
+        };
+        service.seed_turn_cursor_if_missing().await;
+        Ok(service)
+    }
+
+    async fn seed_turn_cursor_if_missing(&self) {
+        if !follow_up_outside::turn_cursor_missing(&self.state_dir) {
+            return;
+        }
+        let Ok(snapshot) = self.source_snapshot(SelectionPolicy::default()) else {
+            return;
+        };
+        let _ = self.retain_snapshot(&snapshot);
+        let journal_seq = {
+            let journal = self.journal.lock().await;
+            follow_up_observe::collect_journal_since(&journal, 0)
+                .map(|(seq, _)| seq)
+                .unwrap_or(0)
+        };
+        let _ = follow_up_outside::write_turn_cursor(&self.state_dir, &snapshot, journal_seq);
     }
 
     /// Admit an explicit journal identity to this workspace incarnation.
@@ -871,6 +896,140 @@ impl WorkspaceService {
             probed_current_hashes,
             candidates,
             notes,
+        })
+    }
+
+    /// Record a read observed outside Magistr's native read tool for one or more sessions.
+    /// Missing, excluded, binary, or out-of-workspace files return `recorded: false` cleanly.
+    pub fn record_external_read(
+        &self,
+        input: &ExternalReadInput,
+    ) -> Result<ExternalReadOutput, WorkspaceError> {
+        let sessions: BTreeSet<&str> = input
+            .session_ids
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|sid| !sid.is_empty())
+            .collect();
+        if sessions.is_empty() {
+            return Ok(ExternalReadOutput {
+                recorded: false,
+                entry: None,
+            });
+        }
+        let Ok(observation) = self
+            .queries(CancellationToken::new())?
+            .snapshot(&input.path)
+        else {
+            return Ok(ExternalReadOutput {
+                recorded: false,
+                entry: None,
+            });
+        };
+        let Some(entry) =
+            follow_up_outside::build_external_read(observation, input.start_line, input.end_line)
+        else {
+            return Ok(ExternalReadOutput {
+                recorded: false,
+                entry: None,
+            });
+        };
+        for sid in sessions {
+            self.reads
+                .record(sid, std::slice::from_ref(&entry))
+                .map_err(crate::read_record::workspace_error)?;
+        }
+        Ok(ExternalReadOutput {
+            recorded: true,
+            entry: Some(entry),
+        })
+    }
+
+    /// Observe workspace changes made outside Magistr tools since the persisted turn cursor
+    /// and advance the turn cursor atomically.
+    pub async fn observe_outside_changes(
+        &self,
+        _input: &OutsideChangesInput,
+    ) -> Result<OutsideChangesOutput, WorkspaceError> {
+        let _cursor_guard = self.turn_cursor_lock.lock().await;
+        let existing_cursor =
+            follow_up_outside::read_turn_cursor(&self.state_dir, &self.identity());
+        let since_journal_seq = existing_cursor
+            .as_ref()
+            .map_or(0, |cursor| cursor.journal_seq);
+        let latest_read_seq = self
+            .reads
+            .latest_seq()
+            .map_err(crate::read_record::workspace_error)?;
+        let current_snapshot = self
+            .source_snapshot(SelectionPolicy::default())
+            .map_err(map_snapshot_error)?;
+        let _ = self.retain_snapshot(&current_snapshot);
+
+        let (latest_journal_seq, journal_entries) = {
+            let journal = self.journal.lock().await;
+            follow_up_observe::collect_journal_since(&journal, since_journal_seq)?
+        };
+
+        let Some(cursor) = existing_cursor else {
+            follow_up_outside::write_turn_cursor(
+                &self.state_dir,
+                &current_snapshot,
+                latest_journal_seq,
+            )?;
+            return Ok(OutsideChangesOutput {
+                outside_files: Vec::new(),
+                candidates: Vec::new(),
+                current_snapshot,
+                latest_journal_seq,
+                latest_read_seq,
+                initialized_baseline: true,
+            });
+        };
+
+        let fast_forwarded = follow_up_observe::fast_forward_journal_changes(
+            &cursor.snapshot,
+            &current_snapshot,
+            &journal_entries,
+            None,
+        );
+        let outside_files: Vec<String> = fast_forwarded
+            .manifest
+            .changes_to(&current_snapshot.manifest)
+            .into_iter()
+            .map(|change| normalize_path(&change.path))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let candidates = if outside_files.is_empty() {
+            Vec::new()
+        } else {
+            let report = self
+                .affected_candidates(&fast_forwarded, &current_snapshot)
+                .await?;
+            let (mut mapped, _) = follow_up_observe::map_candidates_and_notes(
+                report,
+                &current_snapshot,
+                latest_read_seq,
+                crate::diagnostics::now_unix_ms(),
+            );
+            let outside_set: BTreeSet<&str> = outside_files.iter().map(String::as_str).collect();
+            mapped.retain(|cand| !outside_set.contains(cand.path.as_str()));
+            mapped
+        };
+        follow_up_outside::write_turn_cursor(
+            &self.state_dir,
+            &current_snapshot,
+            latest_journal_seq,
+        )?;
+        Ok(OutsideChangesOutput {
+            outside_files,
+            candidates,
+            current_snapshot,
+            latest_journal_seq,
+            latest_read_seq,
+            initialized_baseline: false,
         })
     }
 

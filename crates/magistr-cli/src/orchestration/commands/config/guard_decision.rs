@@ -91,6 +91,7 @@ pub(crate) fn evaluate(event: GuardEvent, input: &GuardInput) -> GuardVerdict {
         GuardEvent::Stop => evaluate_stop(input),
         GuardEvent::Commit => evaluate_commit(input),
         GuardEvent::Write => evaluate_write(input),
+        GuardEvent::Turn | GuardEvent::Read => GuardVerdict::Allow(None),
     }
 }
 

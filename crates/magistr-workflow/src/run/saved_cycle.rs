@@ -14,6 +14,8 @@ pub(crate) struct SavedCycle {
     pub execution: ExecutionIdentity,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub follow_up_cursors: BTreeMap<String, FollowUpCursor>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) reported_open_follow_ups: BTreeMap<String, usize>,
     #[serde(default)]
     pub(crate) latest_read_seq: u64,
 }

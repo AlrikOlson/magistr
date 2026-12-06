@@ -293,6 +293,7 @@ impl PersistedState {
                     next_progress_id: self.next_progress_id,
                     execution: self.execution.clone(),
                     follow_up_cursors: std::mem::take(&mut self.follow_up_cursors),
+                    reported_open_follow_ups: std::mem::take(&mut self.reported_open_follow_ups),
                     latest_read_seq: std::mem::take(&mut self.latest_read_seq),
                 });
             }
@@ -307,12 +308,14 @@ impl PersistedState {
                 self.next_progress_id = saved.next_progress_id;
                 self.execution = saved.execution;
                 self.follow_up_cursors = saved.follow_up_cursors;
+                self.reported_open_follow_ups = saved.reported_open_follow_ups;
                 self.latest_read_seq = saved.latest_read_seq;
                 return cleared;
             } else {
                 self.next_progress_id = 1;
                 self.execution = ExecutionIdentity::fresh();
                 self.follow_up_cursors.clear();
+                self.reported_open_follow_ups.clear();
                 self.latest_read_seq = 0;
             }
         }
@@ -329,11 +332,13 @@ impl PersistedState {
                 next_progress_id: self.next_progress_id,
                 execution: self.execution.clone(),
                 follow_up_cursors: std::mem::take(&mut self.follow_up_cursors),
+                reported_open_follow_ups: std::mem::take(&mut self.reported_open_follow_ups),
                 latest_read_seq: std::mem::take(&mut self.latest_read_seq),
             });
             self.next_progress_id = 1;
             self.execution = ExecutionIdentity::fresh();
             self.follow_up_cursors.clear();
+            self.reported_open_follow_ups.clear();
             self.latest_read_seq = 0;
         }
         let created_at = self

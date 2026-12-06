@@ -308,7 +308,9 @@ pub enum Command {
     /// Claude Code hook guard: reads the hook JSON on stdin and the run/plan
     /// state, and exits 2 with the reason on stderr to block the event
     Guard {
-        /// Which hook is asking: `stop` (end of turn) or `commit` (PreToolUse on Bash)
+        /// Which hook is asking: `stop` (end of turn), `commit` (PreToolUse on
+        /// Bash), `write` (PreToolUse on file-editing tools), `turn`
+        /// (UserPromptSubmit), or `read` (PostToolUse on Read)
         event: GuardEvent,
 
         /// Project directory (defaults to current directory)
@@ -1185,6 +1187,12 @@ pub enum GuardEvent {
     /// NotebookEdit): a frozen tree (`.magistr/legacy-tui-ratchet.json`) is
     /// only writable under an unlocking run goal.
     Write,
+    /// User prompt submission (UserPromptSubmit hook): observes workspace
+    /// changes made outside Magistr tools and surfaces context on stdout.
+    Turn,
+    /// A Read tool call (PostToolUse hook on Read): records the external read
+    /// in workspace state without blocking.
+    Read,
 }
 
 impl GuardEvent {
@@ -1195,6 +1203,8 @@ impl GuardEvent {
             Self::Stop => "Stop",
             Self::Commit => "PreToolUse:Bash",
             Self::Write => "PreToolUse:Edit|Write",
+            Self::Turn => "UserPromptSubmit",
+            Self::Read => "PostToolUse:Read",
         }
     }
 }

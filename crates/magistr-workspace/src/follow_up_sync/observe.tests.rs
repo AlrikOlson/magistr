@@ -5,7 +5,7 @@ use crate::{
     affected_candidates::{CandidateDisposition, CandidateKind},
     commands::{EditInput, EditOp, WriteInput},
     file_content::FileContent,
-    follow_up_sync::FollowUpSyncInput,
+    follow_up_sync::{ExternalReadInput, FollowUpSyncInput, OutsideChangesInput},
     journal::{JournalDb, JournalDbOptions, JournalFileChange, JournalFileKind, JournalOpInit},
     query::ReadInput,
     service::{WorkspaceOpenOptions, WorkspaceService},
@@ -394,4 +394,274 @@ fn observe_follow_ups_handles_selection_policy_snapshot_identity() {
     let snap = crate::snapshot::SourceSnapshot::capture(dir.path(), SelectionPolicy::default())
         .expect("capture");
     assert!(snap.manifest.entries.contains_key("src/lib.rs"));
+}
+
+#[tokio::test]
+async fn record_external_read_clamps_ranges_skips_ineligible_files_and_deduplicates_sessions() {
+    let dir = make_workspace();
+    write_rel(dir.path(), "empty.txt", "");
+    std::fs::create_dir_all(dir.path().join("assets")).expect("create assets");
+    std::fs::write(dir.path().join("assets/blob.bin"), [0_u8, 159, 146, 150])
+        .expect("write binary");
+    let service = WorkspaceService::open(test_options(dir.path()))
+        .await
+        .expect("open workspace");
+
+    let clamped = service
+        .record_external_read(&ExternalReadInput {
+            session_ids: vec![
+                " sess-a ".to_owned(),
+                "sess-b".to_owned(),
+                "sess-a".to_owned(),
+                "   ".to_owned(),
+            ],
+            path: "src/lib.rs".to_owned(),
+            start_line: Some(0),
+            end_line: Some(999),
+        })
+        .expect("record clamped external read");
+    assert!(clamped.recorded);
+    let entry = clamped.entry.expect("recorded entry");
+    assert_eq!(entry.file, "src/lib.rs");
+    assert_eq!(entry.start_line, 1);
+    assert_eq!(entry.end_line, 7);
+    assert!(
+        service
+            .has_read_file_after_seq("sess-a", 0, "src/lib.rs", Some(&entry.content_hash))
+            .expect("query sess-a")
+            .is_some()
+    );
+    assert!(
+        service
+            .has_read_file_after_seq("sess-b", 0, "src/lib.rs", Some(&entry.content_hash))
+            .expect("query sess-b")
+            .is_some()
+    );
+
+    let inverted = service
+        .record_external_read(&ExternalReadInput {
+            session_ids: vec!["sess-a".to_owned()],
+            path: "notes.txt".to_owned(),
+            start_line: Some(5),
+            end_line: Some(2),
+        })
+        .expect("record inverted range");
+    assert!(inverted.recorded);
+    let inverted_entry = inverted.entry.expect("inverted entry");
+    assert_eq!(inverted_entry.start_line, 1);
+    assert_eq!(inverted_entry.end_line, 1);
+
+    let empty = service
+        .record_external_read(&ExternalReadInput {
+            session_ids: vec!["sess-a".to_owned()],
+            path: "empty.txt".to_owned(),
+            start_line: None,
+            end_line: None,
+        })
+        .expect("record empty file");
+    assert!(empty.recorded);
+    let empty_entry = empty.entry.expect("empty entry");
+    assert_eq!(empty_entry.start_line, 1);
+    assert_eq!(empty_entry.end_line, 1);
+
+    for skipped in [
+        "missing.rs",
+        "../outside.rs",
+        ".git/HEAD",
+        "assets/blob.bin",
+    ] {
+        let out = service
+            .record_external_read(&ExternalReadInput {
+                session_ids: vec!["sess-a".to_owned()],
+                path: skipped.to_owned(),
+                start_line: None,
+                end_line: None,
+            })
+            .expect("skip ineligible file cleanly");
+        assert!(!out.recorded, "expected {skipped} not to record");
+        assert!(out.entry.is_none());
+    }
+
+    let empty_sessions = service
+        .record_external_read(&ExternalReadInput {
+            session_ids: vec!["  ".to_owned()],
+            path: "src/lib.rs".to_owned(),
+            start_line: None,
+            end_line: None,
+        })
+        .expect("skip empty sessions cleanly");
+    assert!(!empty_sessions.recorded);
+    assert!(empty_sessions.entry.is_none());
+
+    service.shutdown().await.expect("shutdown");
+}
+
+async fn apply_replace_text(
+    service: &WorkspaceService,
+    session: &crate::service::WorkspaceSession,
+    file: &str,
+    old: &str,
+    new: &str,
+) {
+    let mut edit = EditInput::new(EditOp::ReplaceText);
+    edit.file = Some(file.to_owned());
+    edit.old = Some(old.to_owned());
+    edit.new = Some(new.to_owned());
+    edit.auto_apply = true;
+    assert!(matches!(
+        service.edit(&edit, session).await,
+        crate::contracts::WorkspaceResponse::Success { .. }
+    ));
+}
+
+#[tokio::test]
+async fn observe_outside_changes_seeds_and_recovers_turn_cursor() {
+    let dir = make_workspace();
+    let service = WorkspaceService::open(test_options(dir.path()))
+        .await
+        .expect("open workspace");
+    let cursor_path = service.state_dir().join("turn-cursor.json");
+    assert!(cursor_path.is_file(), "open must seed turn-cursor.json");
+
+    let initial = service
+        .observe_outside_changes(&OutsideChangesInput::default())
+        .await
+        .expect("initial observe after open");
+    assert!(!initial.initialized_baseline);
+    assert!(initial.outside_files.is_empty());
+    assert!(initial.candidates.is_empty());
+
+    // Missing, corrupt, or foreign turn-cursor.json re-initializes the baseline cleanly.
+    std::fs::remove_file(&cursor_path).expect("remove turn-cursor.json");
+    let reseeded = service
+        .observe_outside_changes(&OutsideChangesInput::default())
+        .await
+        .expect("reseed missing cursor");
+    assert!(reseeded.initialized_baseline);
+    assert!(reseeded.outside_files.is_empty());
+
+    std::fs::write(&cursor_path, "{not-json").expect("corrupt cursor");
+    let from_corrupt = service
+        .observe_outside_changes(&OutsideChangesInput::default())
+        .await
+        .expect("reseed corrupt cursor");
+    assert!(from_corrupt.initialized_baseline);
+
+    let other_dir = tempfile::tempdir().expect("foreign dir");
+    let mut foreign_snapshot = from_corrupt.current_snapshot.clone();
+    foreign_snapshot.identity.root = other_dir.path().canonicalize().expect("canonical foreign");
+    let foreign_cursor = serde_json::json!({
+        "snapshot": foreign_snapshot,
+        "journal_seq": 0,
+    });
+    std::fs::write(
+        &cursor_path,
+        serde_json::to_vec(&foreign_cursor).expect("serialize foreign cursor"),
+    )
+    .expect("write foreign cursor");
+    let from_foreign = service
+        .observe_outside_changes(&OutsideChangesInput::default())
+        .await
+        .expect("reseed foreign cursor");
+    assert!(from_foreign.initialized_baseline);
+
+    // Reopening WorkspaceService must NOT overwrite existing turn-cursor.json.
+    service.shutdown().await.expect("shutdown before reopen");
+    write_rel(dir.path(), "notes.txt", "edited-while-closed\n");
+    let reopened = WorkspaceService::open(test_options(dir.path()))
+        .await
+        .expect("reopen workspace");
+    let while_closed = reopened
+        .observe_outside_changes(&OutsideChangesInput::default())
+        .await
+        .expect("observe changes made while closed");
+    assert!(!while_closed.initialized_baseline);
+    assert_eq!(while_closed.outside_files, vec!["notes.txt".to_owned()]);
+    reopened.shutdown().await.expect("final shutdown");
+}
+
+#[tokio::test]
+async fn observe_outside_changes_ignores_journaled_edits_and_surfaces_outside_edits() {
+    let dir = make_workspace();
+    let service = WorkspaceService::open(test_options(dir.path()))
+        .await
+        .expect("open workspace");
+
+    // Journaled edits across sessions are fast-forwarded and never treated as outside edits.
+    let sess_a = service.admit_session("sess-a").expect("sess-a");
+    let sess_b = service.admit_session("sess-b").expect("sess-b");
+    apply_replace_text(&service, &sess_a, "notes.txt", "alpha", "beta").await;
+    let mut write_extra = WriteInput::new("extra.txt", "extra\n");
+    write_extra.auto_apply = true;
+    assert!(matches!(
+        service.write(&write_extra, &sess_b).await,
+        crate::contracts::WorkspaceResponse::Success { .. }
+    ));
+    let after_journal = service
+        .observe_outside_changes(&OutsideChangesInput::default())
+        .await
+        .expect("observe after journaled edits");
+    assert!(!after_journal.initialized_baseline);
+    assert!(after_journal.outside_files.is_empty());
+    assert!(after_journal.candidates.is_empty());
+
+    // Outside edits surface in outside_files + candidates (without double-listing outside_files),
+    // while simultaneous journaled edits on other files remain ignored.
+    apply_replace_text(&service, &sess_a, "notes.txt", "beta", "gamma").await;
+    write_rel(
+        dir.path(),
+        "src/lib.rs",
+        "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn compute(x: i32, delta: i32) -> i32 {\n    x + delta\n}\n",
+    );
+    write_rel(
+        dir.path(),
+        "src/caller.rs",
+        "use crate::lib::compute;\n\npub fn run_compute() -> i32 {\n    compute(41, 1)\n}\n",
+    );
+
+    let after_outside = service
+        .observe_outside_changes(&OutsideChangesInput::default())
+        .await
+        .expect("observe outside edits");
+    assert!(!after_outside.initialized_baseline);
+    assert_eq!(
+        after_outside.outside_files,
+        vec!["src/caller.rs".to_owned(), "src/lib.rs".to_owned()]
+    );
+    assert!(
+        after_outside
+            .candidates
+            .iter()
+            .any(|cand| cand.path == "tests/lib_test.rs"),
+        "expected tests/lib_test.rs candidate: {:?}",
+        after_outside.candidates
+    );
+    assert!(
+        !after_outside
+            .candidates
+            .iter()
+            .any(|cand| cand.path == "src/caller.rs" || cand.path == "src/lib.rs"),
+        "outside_files must not be double-listed in candidates: {:?}",
+        after_outside.candidates
+    );
+
+    // Cursor updated: subsequent observation sees no changes.
+    let quiet = service
+        .observe_outside_changes(&OutsideChangesInput::default())
+        .await
+        .expect("observe after cursor advanced");
+    assert!(!quiet.initialized_baseline);
+    assert!(quiet.outside_files.is_empty());
+    assert!(quiet.candidates.is_empty());
+
+    // A journaled edit followed by an outside edit on the same file is detected as outside.
+    apply_replace_text(&service, &sess_a, "notes.txt", "gamma", "delta").await;
+    write_rel(dir.path(), "notes.txt", "outside-override\n");
+    let mixed = service
+        .observe_outside_changes(&OutsideChangesInput::default())
+        .await
+        .expect("observe mixed journal+outside on same file");
+    assert_eq!(mixed.outside_files, vec!["notes.txt".to_owned()]);
+
+    service.shutdown().await.expect("shutdown");
 }

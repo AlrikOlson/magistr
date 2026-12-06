@@ -945,7 +945,9 @@ impl ServerHandler for UnifiedService {
         context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
         match request.method.as_str() {
-            "magistr/runFollowUpProbe" | "magistr/runFollowUpSync"
+            "magistr/runFollowUpProbe"
+            | "magistr/runFollowUpSync"
+            | "magistr/runFollowUpReport"
                 if self.families.contains(Family::Run) =>
             {
                 self.run.on_custom_request(request, context).await

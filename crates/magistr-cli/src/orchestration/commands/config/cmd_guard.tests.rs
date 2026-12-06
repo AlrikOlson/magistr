@@ -354,3 +354,34 @@ fn unreadable_required_owner_refuses_guard_state_and_repair_recovers() {
     read_engine_state(&mut input, &reader).unwrap();
     assert_eq!(input, GuardInput::default());
 }
+
+#[tokio::test]
+async fn cmd_guard_turn_and_read_are_non_blocking_on_missing_or_non_magistr_dirs() {
+    let missing = tempfile::tempdir().unwrap();
+    let absent = missing.path().join("does-not-exist");
+    cmd_guard(GuardEvent::Turn, &absent).await.unwrap();
+    cmd_guard(GuardEvent::Read, &absent).await.unwrap();
+    assert!(!absent.exists());
+
+    let plain = tempfile::tempdir().unwrap();
+    cmd_guard(GuardEvent::Turn, plain.path()).await.unwrap();
+    cmd_guard(GuardEvent::Read, plain.path()).await.unwrap();
+    assert!(!plain.path().join(".magistr").exists());
+}
+
+#[tokio::test]
+async fn cmd_guard_read_applies_claude_upgrade_even_when_stdin_is_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join(".magistr")).unwrap();
+    std::fs::create_dir_all(root.join(".claude/hooks")).unwrap();
+    let old_hook = "#!/bin/sh\n# magistr guard hook — scaffolded by `magistr init`.\nevent=\"${1:?usage: magistr-guard.sh <stop|commit|write>}\"\nbin=\"${MAGISTR_BIN:-magistr}\"\nerr=$(\"$bin\" guard \"$event\" \"${CLAUDE_PROJECT_DIR:-.}\" 2>&1 >/dev/null)\n";
+    std::fs::write(root.join(".claude/hooks/magistr-guard.sh"), old_hook).unwrap();
+
+    cmd_guard(GuardEvent::Read, root).await.unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(root.join(".claude/hooks/magistr-guard.sh")).unwrap(),
+        crate::scaffold::hook_guard_source().replace("\r\n", "\n")
+    );
+}

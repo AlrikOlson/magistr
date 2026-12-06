@@ -1,7 +1,7 @@
 //! Bounded composition reuses the workspace's JavaScript/WASM sandbox. Re-entry
 //! supplies prior results to pure JavaScript; native effects are never replayed.
 use super::{
-    client,
+    client, follow_ups,
     service::{Service, response},
 };
 use rmcp::{
@@ -34,6 +34,7 @@ pub(super) async fn execute(
     service: &Service,
     args: &Value,
     context: &RequestContext<RoleServer>,
+    tracker: &mut follow_ups::DeliveryTracker,
 ) -> Result<CallToolResult, ErrorData> {
     let args: Execution = serde_json::from_value(args.clone())
         .map_err(|error| ErrorData::invalid_params(error.to_string(), None))?;
@@ -105,7 +106,10 @@ pub(super) async fn execute(
                     ));
                 };
                 let arguments = frame["arguments"].clone();
-                let result = match service.invoke(name, arguments.clone(), context).await {
+                let result = match service
+                    .invoke_with_delivery(name, arguments.clone(), context, tracker)
+                    .await
+                {
                     Ok(result) => result,
                     Err(error) => {
                         return Ok(stopped(

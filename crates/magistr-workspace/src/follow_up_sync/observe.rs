@@ -80,6 +80,18 @@ pub(crate) fn compute_effective_before(
     entries: &[JournalLogEntry],
     session_id: &str,
 ) -> SourceSnapshot {
+    fast_forward_journal_changes(previous, current, entries, Some(session_id))
+}
+
+/// Fast-forward paths in `previous` whose latest applied/uncertain journal record in `entries`
+/// matches `current`, optionally requiring every journal op on the path to belong to a session
+/// other than `exclude_session`.
+pub(crate) fn fast_forward_journal_changes(
+    previous: &SourceSnapshot,
+    current: &SourceSnapshot,
+    entries: &[JournalLogEntry],
+    exclude_session: Option<&str>,
+) -> SourceSnapshot {
     let mut per_path: BTreeMap<String, Vec<(&str, &JournalFileRecord)>> = BTreeMap::new();
     for entry in entries {
         if !is_applied_or_uncertain(entry.write_outcome) {
@@ -99,9 +111,11 @@ pub(crate) fn compute_effective_before(
             continue;
         };
         if ops_for_path.is_empty()
-            || !ops_for_path
-                .iter()
-                .all(|(op_session, _)| *op_session != session_id)
+            || exclude_session.is_some_and(|excluded| {
+                !ops_for_path
+                    .iter()
+                    .all(|(op_session, _)| *op_session != excluded)
+            })
         {
             continue;
         }

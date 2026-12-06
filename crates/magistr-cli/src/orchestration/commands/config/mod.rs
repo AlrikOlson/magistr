@@ -125,6 +125,7 @@ mod cmd_lint;
 mod cmd_setup;
 mod cmd_validate_ci;
 mod guard_decision;
+mod guard_delivery;
 mod guard_routing;
 mod parse_language_or_unknown;
 

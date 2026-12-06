@@ -109,8 +109,14 @@ const STATIC_SKILL_MAGISTR_WORKSPACE_ROUTING: &str =
 /// Rust structural search and rewrite patterns split out of the routing skill.
 const STATIC_SKILL_MAGISTR_WORKSPACE_ROUTING_RUST_PATTERNS: &str =
     include_str!("../../templates/skills/workspace-routing/references/rust-patterns.md");
-/// The Stop / PreToolUse hook behind `magistr guard` (see templates/settings.json.tmpl).
+/// The Stop / PreToolUse / UserPromptSubmit / PostToolUse hook behind
+/// `magistr guard` (see templates/settings.json.tmpl).
 const STATIC_HOOK_GUARD: &str = include_str!("../../templates/hooks/magistr-guard.sh");
+
+/// Source text of the scaffolded `.claude/hooks/magistr-guard.sh` hook.
+pub(crate) fn hook_guard_source() -> &'static str {
+    STATIC_HOOK_GUARD
+}
 // ── Gitignore templates ────────────────────────────────────────────
 const STATIC_MAGISTR_DIR_GITIGNORE: &str =
     include_str!("../../templates/gitignore/magistr-dir.gitignore");

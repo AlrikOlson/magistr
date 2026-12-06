@@ -1079,11 +1079,51 @@ fn settings_json_snapshot_carries_the_guard_hooks() {
         is_executable_path(hook.path),
         "hook scripts must be executable"
     );
+    assert_eq!(hook.content, hook_guard_source());
+    assert!(hook.content.contains("<stop|commit|write|turn|read>"));
+    assert!(hook.content.contains("exec 3>&1"));
+    assert!(hook.content.contains("2>&1 1>&3"));
     assert!(hook.content.contains("guard \"$event\""));
     assert!(
         hook.content.contains("unrecognized subcommand"),
         "old binaries must fail open"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn guard_hook_script_forwards_stdout_json_and_captures_stderr() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bin_path = tmp.path().join("fake-magistr");
+    std::fs::write(
+        &bin_path,
+        "#!/bin/sh\nprintf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"hi\"}}'\nprintf '%s\\n' 'diagnostic note' >&2\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let hook_path = tmp.path().join("magistr-guard.sh");
+    std::fs::write(&hook_path, hook_guard_source()).unwrap();
+    std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = Command::new("sh")
+        .arg(&hook_path)
+        .arg("turn")
+        .env("MAGISTR_BIN", &bin_path)
+        .env("CLAUDE_PROJECT_DIR", tmp.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(parsed["hookSpecificOutput"]["additionalContext"], "hi");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("diagnostic note"), "{stderr}");
+    assert!(!stderr.contains("additionalContext"), "{stderr}");
 }
 
 #[test]

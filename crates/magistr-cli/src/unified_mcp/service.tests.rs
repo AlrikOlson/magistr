@@ -389,6 +389,7 @@ impl TestHarness {
             catalog: Arc::new(tokio::sync::RwLock::new(catalog.clone())),
             session_id: "test-unified-session".to_owned(),
             follow_up_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            fallback_snapshots: Arc::default(),
             access: super::super::Access::Full,
             forward,
             info,

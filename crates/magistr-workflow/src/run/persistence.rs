@@ -31,6 +31,8 @@ pub(crate) struct PersistedState {
     pub(crate) saved_cycles: Vec<SavedCycle>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) follow_up_cursors: BTreeMap<String, FollowUpCursor>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) reported_open_follow_ups: BTreeMap<String, usize>,
     #[serde(default)]
     pub(crate) latest_read_seq: u64,
 }
@@ -69,6 +71,7 @@ impl PersistedState {
             selection_revision: 0,
             saved_cycles: Vec::new(),
             follow_up_cursors: BTreeMap::new(),
+            reported_open_follow_ups: BTreeMap::new(),
             latest_read_seq: 0,
         }
     }

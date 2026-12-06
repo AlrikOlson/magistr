@@ -10,8 +10,9 @@ use crate::run::domain::{
 use super::commands::run_error_from_completion_refusal;
 use super::completion::{StepCompletionGuard, collect_step_open_follow_ups};
 use super::{
-    ApplyFollowUpSync, CompletionRefusal, DismissedFollowUpResult, FollowUpProbeSnapshot,
-    FollowUpSyncSummary, HandoffFollowUpResult, RunError, RunUseCases, StepFollowUpsView,
+    ApplyFollowUpSync, CompletionRefusal, DismissedFollowUpResult, FollowUpDeliveryReport,
+    FollowUpProbeSnapshot, FollowUpSyncSummary, HandoffFollowUpResult, RunError, RunUseCases,
+    StepFollowUpsView,
 };
 
 impl RunUseCases {
@@ -65,6 +66,15 @@ impl RunUseCases {
         session_id: Option<&str>,
     ) -> Result<FollowUpProbeSnapshot, RunError> {
         Ok(self.lock()?.probe_follow_ups(session_id))
+    }
+
+    pub fn report_session_follow_ups(
+        &self,
+        session_id: Option<&str>,
+        acknowledge: bool,
+    ) -> Result<FollowUpDeliveryReport, RunError> {
+        self.lock()?
+            .report_session_follow_ups(session_id, acknowledge)
     }
 
     pub fn apply_follow_up_sync(

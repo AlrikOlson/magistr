@@ -19,7 +19,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Default)]
-pub(super) struct ForwardClient {
+pub(crate) struct ForwardClient {
     pub outer: Arc<OnceLock<Peer<RoleServer>>>,
 }
 
@@ -96,7 +96,7 @@ impl ClientHandler for ForwardClient {
     }
 }
 
-pub(super) fn error(error: impl std::fmt::Display) -> ErrorData {
+pub(crate) fn error(error: impl std::fmt::Display) -> ErrorData {
     ErrorData::internal_error(error.to_string(), None)
 }
 
@@ -146,7 +146,7 @@ pub(super) async fn call(
     }
 }
 
-pub(super) async fn custom_request(
+pub(crate) async fn custom_request(
     peer: &Peer<RoleClient>,
     method: &str,
     params: Option<Value>,

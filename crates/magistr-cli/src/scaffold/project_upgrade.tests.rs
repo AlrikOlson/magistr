@@ -264,3 +264,265 @@ fn a_yaml_plan_in_both_files_is_left_for_the_owner() {
     assert!(ProjectUpgrade::plan(root).is_err());
     assert!(root.join(".magistr-roadmap.yml").exists());
 }
+
+fn legacy_guard_script() -> &'static str {
+    "#!/bin/sh\n# magistr guard hook — scaffolded by `magistr init`.\nevent=\"${1:?usage: magistr-guard.sh <stop|commit|write>}\"\nbin=\"${MAGISTR_BIN:-magistr}\"\nerr=$(\"$bin\" guard \"$event\" \"${CLAUDE_PROJECT_DIR:-.}\" 2>&1 >/dev/null)\nexit $?\n"
+}
+
+fn legacy_claude_settings() -> serde_json::Value {
+    serde_json::json!({
+        "customTopLevel": { "flag": true },
+        "permissions": {
+            "allow": ["Read", "Bash(cargo:*)"],
+            "deny": ["Bash(git stash:*)"]
+        },
+        "hooks": {
+            "Stop": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/magistr-guard.sh stop",
+                            "timeout": 15
+                        }
+                    ]
+                }
+            ],
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/magistr-guard.sh commit",
+                            "timeout": 15
+                        }
+                    ]
+                },
+                {
+                    "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/magistr-guard.sh write",
+                            "timeout": 15
+                        }
+                    ]
+                },
+                {
+                    "matcher": "WebFetch",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "custom-fetch-check.sh",
+                            "timeout": 5
+                        }
+                    ]
+                }
+            ],
+            "UserPromptSubmit": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "custom-prompt-banner.sh",
+                            "timeout": 5
+                        }
+                    ]
+                }
+            ]
+        }
+    })
+}
+
+#[test]
+fn claude_settings_and_guard_hook_upgrade_automatically_while_preserving_custom_entries() {
+    let dir = fixture();
+    let root = dir.path();
+
+    let settings_before = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&legacy_claude_settings()).unwrap()
+    );
+    let hook_before = legacy_guard_script();
+    std::fs::write(root.join(".claude/settings.json"), &settings_before).unwrap();
+    std::fs::write(root.join(".claude/hooks/magistr-guard.sh"), hook_before).unwrap();
+
+    ProjectUpgrade::apply(root).unwrap();
+
+    // Originals are preserved under .magistr/upgrades/configuration/{hash}/...
+    let settings_hash = crate::scaffold::manifest::content_hash(&settings_before);
+    assert_eq!(
+        std::fs::read_to_string(root.join(format!(
+            ".magistr/upgrades/configuration/{settings_hash}/.claude/settings.json"
+        )))
+        .unwrap(),
+        settings_before
+    );
+    let hook_hash = crate::scaffold::manifest::content_hash(hook_before);
+    assert_eq!(
+        std::fs::read_to_string(root.join(format!(
+            ".magistr/upgrades/configuration/{hook_hash}/.claude/hooks/magistr-guard.sh"
+        )))
+        .unwrap(),
+        hook_before
+    );
+
+    // Settings gained UserPromptSubmit (turn) and PostToolUse (Read -> read) while preserving custom entries.
+    let upgraded_settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        upgraded_settings["customTopLevel"],
+        serde_json::json!({ "flag": true })
+    );
+    assert_eq!(
+        upgraded_settings["permissions"],
+        legacy_claude_settings()["permissions"]
+    );
+    assert_eq!(
+        upgraded_settings["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let ups = upgraded_settings["hooks"]["UserPromptSubmit"]
+        .as_array()
+        .unwrap();
+    assert_eq!(ups.len(), 2);
+    assert_eq!(ups[0]["hooks"][0]["command"], "custom-prompt-banner.sh");
+    assert_eq!(
+        ups[1]["hooks"][0]["command"],
+        "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/magistr-guard.sh turn"
+    );
+    assert_eq!(ups[1]["hooks"][0]["timeout"], 15);
+
+    let post = upgraded_settings["hooks"]["PostToolUse"]
+        .as_array()
+        .unwrap();
+    assert_eq!(post.len(), 1);
+    assert_eq!(post[0]["matcher"], "Read");
+    assert_eq!(
+        post[0]["hooks"][0]["command"],
+        "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/magistr-guard.sh read"
+    );
+    assert_eq!(post[0]["hooks"][0]["timeout"], 15);
+
+    assert_eq!(
+        std::fs::read_to_string(root.join(".claude/hooks/magistr-guard.sh")).unwrap(),
+        crate::scaffold::hook_guard_source().replace("\r\n", "\n")
+    );
+
+    // Idempotent on repeat calls.
+    assert!(ProjectUpgrade::plan(root).unwrap().files.is_empty());
+    let settings_bytes = std::fs::read(root.join(".claude/settings.json")).unwrap();
+    let hook_bytes = std::fs::read(root.join(".claude/hooks/magistr-guard.sh")).unwrap();
+    ProjectUpgrade::apply(root).unwrap();
+    assert_eq!(
+        std::fs::read(root.join(".claude/settings.json")).unwrap(),
+        settings_bytes
+    );
+    assert_eq!(
+        std::fs::read(root.join(".claude/hooks/magistr-guard.sh")).unwrap(),
+        hook_bytes
+    );
+
+    // Since settings.json was customized relative to the manifest, repair still preserves it.
+    let prepared = crate::scaffold::repair::prepare(
+        root,
+        &crate::config::inputs::ProjectInputs::from_lookup(root, |_| None),
+    )
+    .unwrap();
+    assert_eq!(
+        prepared
+            .changes()
+            .get(".claude/settings.json")
+            .unwrap()
+            .action,
+        FileAction::Preserved
+    );
+}
+
+#[test]
+fn upgrade_keeps_uncustomized_claude_files_clean_for_repair_and_ignores_unrelated_or_missing() {
+    let dir = fixture();
+    let root = dir.path();
+
+    // Simulate an older uncustomized installation whose hashes match the manifest.
+    let old_settings_doc = r#"{"permissions":{"allow":["Read"],"deny":[]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/magistr-guard.sh stop","timeout":15}]}]}}"#;
+    let old_hook = legacy_guard_script().replace('\n', "\r\n");
+    std::fs::write(root.join(".claude/settings.json"), old_settings_doc).unwrap();
+    std::fs::write(root.join(".claude/hooks/magistr-guard.sh"), &old_hook).unwrap();
+    let mut manifest = crate::scaffold::manifest::ScaffoldManifest::load(root);
+    manifest.record(".claude/settings.json", old_settings_doc);
+    manifest.record(".claude/hooks/magistr-guard.sh", &old_hook);
+    manifest.save(root).unwrap();
+
+    ProjectUpgrade::apply(root).unwrap();
+    assert!(ProjectUpgrade::plan(root).unwrap().files.is_empty());
+
+    let prepared = crate::scaffold::repair::prepare(
+        root,
+        &crate::config::inputs::ProjectInputs::from_lookup(root, |_| None),
+    )
+    .unwrap();
+    assert_eq!(
+        prepared
+            .changes()
+            .get(".claude/hooks/magistr-guard.sh")
+            .unwrap()
+            .action,
+        FileAction::Unchanged
+    );
+    assert_ne!(
+        prepared
+            .changes()
+            .get(".claude/settings.json")
+            .unwrap()
+            .action,
+        FileAction::Preserved,
+        "upgraded uncustomized settings must not look customized to repair"
+    );
+
+    crate::scaffold::repair::repair(root).unwrap();
+    assert!(crate::scaffold::repair::repair(root).unwrap().is_empty());
+
+    // Unrelated .claude/settings.json and custom magistr-guard.sh are left untouched.
+    let custom_dir = tempfile::tempdir().unwrap();
+    let custom_root = custom_dir.path();
+    std::fs::create_dir_all(custom_root.join(".claude/hooks")).unwrap();
+    let unrelated_settings =
+        "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"other.sh\"}]}]}}\n";
+    let custom_hook = "#!/bin/sh\necho custom hook\n";
+    std::fs::write(
+        custom_root.join(".claude/settings.json"),
+        unrelated_settings,
+    )
+    .unwrap();
+    std::fs::write(
+        custom_root.join(".claude/hooks/magistr-guard.sh"),
+        custom_hook,
+    )
+    .unwrap();
+    ProjectUpgrade::apply(custom_root).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(custom_root.join(".claude/settings.json")).unwrap(),
+        unrelated_settings
+    );
+    assert_eq!(
+        std::fs::read_to_string(custom_root.join(".claude/hooks/magistr-guard.sh")).unwrap(),
+        custom_hook
+    );
+
+    // Codex-only / non-Claude projects never have .claude/ created.
+    let codex_dir = tempfile::tempdir().unwrap();
+    ScaffoldPipeline::headless(crate::types::Stack::default())
+        .with_agents(&["codex".into()])
+        .generate(codex_dir.path())
+        .unwrap();
+    assert!(!codex_dir.path().join(".claude").exists());
+    ProjectUpgrade::apply(codex_dir.path()).unwrap();
+    assert!(!codex_dir.path().join(".claude").exists());
+}

@@ -33,7 +33,7 @@ fn default_page_size() -> usize {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Owner {
+pub(crate) enum Owner {
     Workflow,
     Workspace,
 }

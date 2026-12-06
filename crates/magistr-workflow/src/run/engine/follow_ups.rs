@@ -5,8 +5,8 @@ use magistr_workflow_contracts::Observed;
 
 use super::RunEngine;
 use crate::run::application::{
-    ApplyFollowUpSync, FollowUpProbeSnapshot, FollowUpSyncSummary, HandoffFollowUpResult,
-    IncomingFollowUp, OpenFollowUpProbe, RunError,
+    ApplyFollowUpSync, FollowUpDeliveryReport, FollowUpProbeSnapshot, FollowUpSyncSummary,
+    HandoffFollowUpResult, IncomingFollowUp, OpenFollowUpProbe, RunError,
 };
 use crate::run::domain::{
     follow_up::{
@@ -23,6 +23,10 @@ impl RunEngine {
     #[must_use]
     pub fn probe_follow_ups(&self, session_id: Option<&str>) -> FollowUpProbeSnapshot {
         let caller = normalize_session(session_id);
+        let has_open_run = self
+            .goal
+            .as_ref()
+            .is_some_and(|g| matches!(g.status, GoalStatus::Open | GoalStatus::Active));
         let mut open_probes = Vec::new();
         for step in &self.steps {
             for item in &step.follow_ups {
@@ -39,19 +43,81 @@ impl RunEngine {
                 }
             }
         }
+        let open_count = if has_open_run {
+            count_open_compatible(&self.steps, caller)
+        } else {
+            0
+        };
+        let open_blocking_count = if has_open_run {
+            count_open_blocking(&self.steps, caller)
+        } else {
+            0
+        };
+        let last_reported_open_count = caller
+            .and_then(|sid| self.reported_open_follow_ups.get(sid).copied())
+            .unwrap_or(0);
         FollowUpProbeSnapshot {
             cursors: self.follow_up_cursors.clone(),
             open_probes,
-            has_open_run: self
-                .goal
-                .as_ref()
-                .is_some_and(|g| matches!(g.status, GoalStatus::Open | GoalStatus::Active)),
+            has_open_run,
             active_step_id: self
                 .steps
                 .iter()
                 .find(|step| step.status == StepStatus::Active)
                 .map(|step| step.id.clone()),
+            open_count,
+            open_blocking_count,
+            last_reported_open_count,
         }
+    }
+
+    pub fn report_session_follow_ups(
+        &mut self,
+        session_id: Option<&str>,
+        acknowledge: bool,
+    ) -> Result<FollowUpDeliveryReport, RunError> {
+        let caller = normalize_session(session_id).map(str::to_owned);
+        let has_open_run = self
+            .goal
+            .as_ref()
+            .is_some_and(|g| matches!(g.status, GoalStatus::Open | GoalStatus::Active));
+        let open_count = if has_open_run {
+            count_open_compatible(&self.steps, caller.as_deref())
+        } else {
+            0
+        };
+        let open_blocking_count = if has_open_run {
+            count_open_blocking(&self.steps, caller.as_deref())
+        } else {
+            0
+        };
+        let previous_open_count = caller
+            .as_deref()
+            .and_then(|sid| self.reported_open_follow_ups.get(sid).copied())
+            .unwrap_or(0);
+        let changed = previous_open_count != open_count;
+        let count_line = changed.then(|| {
+            crate::run::follow_up_delivery::format_open_follow_up_count_line(
+                open_count,
+                open_blocking_count,
+            )
+        });
+        if acknowledge
+            && let Some(sid) = caller
+            && changed
+        {
+            self.mutate(&[], |state| {
+                state.reported_open_follow_ups.insert(sid, open_count);
+                Ok(())
+            })?;
+        }
+        Ok(FollowUpDeliveryReport {
+            previous_open_count,
+            open_count,
+            open_blocking_count,
+            changed,
+            count_line,
+        })
     }
 
     pub fn apply_follow_up_sync(
@@ -252,17 +318,30 @@ impl PersistedState {
             &mut summary,
         );
 
+        let mut caused: Vec<StepFollowUp> = Vec::new();
         for cand in input.candidates {
-            apply_candidate(
+            if let Some(item) = apply_candidate(
                 &mut self.steps,
                 caller.as_deref(),
                 cand,
                 &edited_set,
                 &input.probed_current_hashes,
                 &mut summary,
-            );
+            ) && item.status == FollowUpStatus::Open
+            {
+                if let Some(slot) = caused.iter_mut().find(|entry| entry.path == item.path) {
+                    *slot = item;
+                } else {
+                    caused.push(item);
+                }
+            }
         }
-
+        caused.sort_by_key(|item| match item.disposition {
+            FollowUpDisposition::Blocking => 0u8,
+            FollowUpDisposition::Shown => 1u8,
+        });
+        summary.caused_follow_ups = caused;
+        summary.open_count = count_open_compatible(&self.steps, caller.as_deref());
         summary.open_blocking_count = count_open_blocking(&self.steps, caller.as_deref());
         summary
     }
@@ -516,7 +595,7 @@ fn apply_candidate(
     edited_set: &BTreeSet<&str>,
     probed_hashes: &BTreeMap<String, Option<String>>,
     summary: &mut FollowUpSyncSummary,
-) {
+) -> Option<StepFollowUp> {
     let same_edit_wave = edited_set.contains(cand.path.as_str());
     let probed_hash = probed_hashes.get(&cand.path).cloned().flatten();
 
@@ -537,7 +616,7 @@ fn apply_candidate(
             {
                 steps[active_idx].owner_session_id = Some(sid.to_owned());
             }
-            upsert_on_step(
+            return upsert_on_step(
                 &mut steps[active_idx],
                 cand,
                 caller,
@@ -545,21 +624,17 @@ fn apply_candidate(
                 None,
                 &mut summary.reopened,
             );
-            return;
         }
-        update_existing_entry(
+        return update_existing_entry(
             &mut steps[step_idx].follow_ups[item_idx],
             cand,
             same_edit_wave,
             probed_hash,
             summary,
         );
-        return;
     }
 
-    let Some(target_idx) = resolve_attach_step_index(steps, caller, summary) else {
-        return;
-    };
+    let target_idx = resolve_attach_step_index(steps, caller, summary)?;
     if steps[target_idx].owner_session_id.is_none()
         && let Some(sid) = caller
     {
@@ -577,7 +652,7 @@ fn apply_candidate(
         same_edit_wave,
         probed_hash,
         out,
-    );
+    )
 }
 
 fn find_existing_candidate_entry(
@@ -652,7 +727,7 @@ fn update_existing_entry(
     same_edit_wave: bool,
     probed_hash: Option<String>,
     summary: &mut FollowUpSyncSummary,
-) {
+) -> Option<StepFollowUp> {
     if item.status == FollowUpStatus::Open {
         apply_incoming_metadata(item, cand);
         if same_edit_wave {
@@ -661,8 +736,9 @@ fn update_existing_entry(
                 item.resolved_target_hash = Some(h);
             }
             push_unique(&mut summary.cleared_changed, &item.path);
+            return None;
         }
-        return;
+        return Some(item.clone());
     }
     if same_edit_wave {
         apply_incoming_metadata(item, cand);
@@ -671,7 +747,7 @@ fn update_existing_entry(
             item.resolved_target_hash = Some(h);
         }
         push_unique(&mut summary.cleared_changed, &item.path);
-        return;
+        return None;
     }
     if causes_drifted(&item.causes, &cand.causes) {
         apply_incoming_metadata(item, cand);
@@ -683,7 +759,9 @@ fn update_existing_entry(
             dismissal.reopened_reason = Some("A later change modified the source again.".into());
         }
         push_unique(&mut summary.reopened, &item.path);
+        return Some(item.clone());
     }
+    None
 }
 
 fn upsert_on_step(
@@ -693,7 +771,7 @@ fn upsert_on_step(
     same_edit_wave: bool,
     probed_hash: Option<String>,
     recorded: &mut Vec<String>,
-) {
+) -> Option<StepFollowUp> {
     if let Some(existing) = step.follow_ups.iter_mut().find(|f| f.path == cand.path) {
         apply_incoming_metadata(existing, cand);
         existing.status = if same_edit_wave {
@@ -707,7 +785,7 @@ fn upsert_on_step(
             FollowUpStatus::Open
         };
         push_unique(recorded, &existing.path);
-        return;
+        return (!same_edit_wave).then(|| existing.clone());
     }
     let path = cand.path.clone();
     let status = if same_edit_wave {
@@ -715,7 +793,7 @@ fn upsert_on_step(
     } else {
         FollowUpStatus::Open
     };
-    step.follow_ups.push(StepFollowUp {
+    let created = StepFollowUp {
         path: cand.path,
         kind: cand.kind,
         disposition: cand.disposition,
@@ -731,8 +809,11 @@ fn upsert_on_step(
         handed_from_step: None,
         dismissal: None,
         resolved_target_hash: if same_edit_wave { probed_hash } else { None },
-    });
+    };
+    let result = (!same_edit_wave).then(|| created.clone());
+    step.follow_ups.push(created);
     push_unique(recorded, &path);
+    result
 }
 
 fn upsert_handed_off_item(
@@ -831,6 +912,19 @@ fn higher_confidence(a: FollowUpConfidence, b: FollowUpConfidence) -> FollowUpCo
         FollowUpConfidence::Low => 1,
     };
     if rank(b) > rank(a) { b } else { a }
+}
+
+fn count_open_compatible(steps: &[Step], caller: Option<&str>) -> usize {
+    steps
+        .iter()
+        .flat_map(|step| step.follow_ups.iter().map(move |item| (step, item)))
+        .filter(|(step, item)| {
+            item.status == FollowUpStatus::Open
+                && is_item_session_compatible(item.session_id.as_deref(), caller)
+                && (item.session_id.is_none()
+                    || is_item_session_compatible(step.owner_session_id.as_deref(), caller))
+        })
+        .count()
 }
 
 fn count_open_blocking(steps: &[Step], caller: Option<&str>) -> usize {

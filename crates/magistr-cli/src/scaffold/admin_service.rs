@@ -272,6 +272,13 @@ impl<'a> AdminService<'a> {
         if self.owned.contains(path) {
             self.manifest.record(path, &change.new_content);
             self.manifest_dirty = true;
+        } else if self.receipt.operation != AdminOperation::Removal
+            && let Some(before) = &change.existing_content
+            && before != &change.new_content
+            && !self.manifest.is_customized(path, before)
+        {
+            self.manifest.record(path, &change.new_content);
+            self.manifest_dirty = true;
         }
         self.save_manifest();
     }

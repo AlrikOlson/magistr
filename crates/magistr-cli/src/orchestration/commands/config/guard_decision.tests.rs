@@ -545,3 +545,24 @@ fn write_block_suggests_the_declared_unlock_word_as_the_hotfix_scope() {
         other => panic!("expected Block, got {other:?}"),
     }
 }
+
+#[test]
+fn turn_and_read_events_always_allow_even_with_failing_checks_or_frozen_paths() {
+    let input = GuardInput {
+        task_in_progress: true,
+        checks: vec![check(true, false, true)],
+        ..write_input(
+            "crates/magistr-gui/src/App.svelte",
+            Some("finished"),
+            Some("task:unrelated"),
+        )
+    };
+    assert_eq!(
+        evaluate(GuardEvent::Turn, &input),
+        GuardVerdict::Allow(None)
+    );
+    assert_eq!(
+        evaluate(GuardEvent::Read, &input),
+        GuardVerdict::Allow(None)
+    );
+}

@@ -29,6 +29,7 @@ pub struct RunEngine {
     saved_cycles: Vec<SavedCycle>,
     selection_revision: u64,
     pub(crate) follow_up_cursors: BTreeMap<String, FollowUpCursor>,
+    pub(crate) reported_open_follow_ups: BTreeMap<String, usize>,
     pub(crate) latest_read_seq: u64,
     persistence: Option<Persistence>,
     /// Source of the last acknowledged save or adopted read. Observations
@@ -64,6 +65,7 @@ impl RunEngine {
             saved_cycles: Vec::new(),
             selection_revision: 0,
             follow_up_cursors: BTreeMap::new(),
+            reported_open_follow_ups: BTreeMap::new(),
             latest_read_seq: 0,
             persistence: None,
             observation: magistr_workflow_contracts::ReadState::Current(Observed {

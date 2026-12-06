@@ -13,4 +13,10 @@ pub struct FollowUpProbeSnapshot {
     pub open_probes: Vec<OpenFollowUpProbe>,
     pub has_open_run: bool,
     pub active_step_id: Option<String>,
+    #[serde(default)]
+    pub open_count: usize,
+    #[serde(default)]
+    pub open_blocking_count: usize,
+    #[serde(default)]
+    pub last_reported_open_count: usize,
 }

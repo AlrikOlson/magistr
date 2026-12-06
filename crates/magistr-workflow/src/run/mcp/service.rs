@@ -208,6 +208,29 @@ impl ServerHandler for RunService {
                     .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
                 Ok(CustomResult::new(value))
             }
+            "magistr/runFollowUpReport" => {
+                let payload = match request.params {
+                    Some(params) if !params.is_null() => {
+                        serde_json::from_value::<FollowUpReportRequest>(params)
+                            .map_err(|err| ErrorData::invalid_params(err.to_string(), None))?
+                    }
+                    _ => FollowUpReportRequest::default(),
+                };
+                let param_session = payload
+                    .session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let session = param_session.or(meta_session);
+                let report = self
+                    .use_cases
+                    .report_session_follow_ups(session.as_deref(), payload.acknowledge)
+                    .map_err(run_error_to_rpc)?;
+                let value = serde_json::to_value(report)
+                    .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+                Ok(CustomResult::new(value))
+            }
             _ => Err(ErrorData::new(
                 ErrorCode::METHOD_NOT_FOUND,
                 request.method,
@@ -222,6 +245,27 @@ struct FollowUpSyncRequest {
     sync: ApplyFollowUpSync,
     #[serde(default)]
     claim_step_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FollowUpReportRequest {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default = "default_acknowledge")]
+    acknowledge: bool,
+}
+
+impl Default for FollowUpReportRequest {
+    fn default() -> Self {
+        Self {
+            session_id: None,
+            acknowledge: default_acknowledge(),
+        }
+    }
+}
+
+const fn default_acknowledge() -> bool {
+    true
 }
 
 fn run_error_to_rpc(error: RunError) -> ErrorData {

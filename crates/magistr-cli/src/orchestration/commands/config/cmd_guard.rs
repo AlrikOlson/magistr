@@ -1,12 +1,13 @@
-//! `magistr guard <stop|commit|write> [DIR]` — the Claude Code hook guard
-//! behind the scaffolded `.claude/hooks/magistr-guard.sh`.
+//! `magistr guard <stop|commit|write|turn|read> [DIR]` — the Claude Code hook
+//! guard behind the scaffolded `.claude/hooks/magistr-guard.sh`.
 //!
-//! Reads the hook's JSON on stdin (only when stdin is not a terminal), the
-//! run/plan state through the in-process magistr engines, the
-//! project's frozen-tree declaration
+//! For `stop`, `commit`, and `write`, reads the hook's JSON on stdin (only when
+//! stdin is not a terminal), the run/plan state through the in-process magistr
+//! engines, the project's frozen-tree declaration
 //! (`.magistr/legacy-gui-ratchet.json`) and whether `.mcp.json` declares
 //! magistr, then exits 2 with the reason on stderr to block the event.
-//! A project without the native plan backend is never blocked.
+//! For `turn` and `read`, runs non-blocking outside-change observation and
+//! external read recording against the workspace/workflow owners.
 
 use std::io::{IsTerminal, Read};
 use std::path::{Component, Path, PathBuf};
@@ -14,6 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use color_eyre::eyre;
 
 use super::guard_decision::{CheckSummary, FrozenTree, GuardInput, GuardVerdict, evaluate};
+use super::guard_delivery;
 use crate::cli::GuardEvent;
 
 /// Exit code Claude Code reads as "block this event; stderr carries the reason".
@@ -32,10 +34,27 @@ const MCP_FILE: &str = ".mcp.json";
 /// The server key under `mcpServers` for the workspace tools.
 const MAGISTR_WORKSPACE_SERVER: &str = "magistr";
 
-pub fn cmd_guard(event: GuardEvent, dir: &Path) -> eyre::Result<()> {
+pub async fn cmd_guard(event: GuardEvent, dir: &Path) -> eyre::Result<()> {
     let given_dir = dir.to_path_buf();
     let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if dir.is_dir() {
+        // Best-effort idempotent upgrade; ignore stale conflicts when a
+        // concurrent `magistr mcp` startup upgrades the same files.
+        let _ = crate::scaffold::project_upgrade::ProjectUpgrade::apply(&dir);
+    }
     let hook = read_hook_input();
+    match event {
+        GuardEvent::Turn => {
+            guard_delivery::handle_turn(&dir).await;
+            return Ok(());
+        }
+        GuardEvent::Read => {
+            guard_delivery::handle_read(&dir, &given_dir, &hook).await;
+            return Ok(());
+        }
+        GuardEvent::Stop | GuardEvent::Commit | GuardEvent::Write => {}
+    }
+
     let mut input = hook_fields(&hook);
     input.write_path = input
         .write_path

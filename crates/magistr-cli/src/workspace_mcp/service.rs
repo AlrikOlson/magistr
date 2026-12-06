@@ -2,7 +2,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use magistr_workspace::{
     contracts::{ErrorKind, WorkspaceError},
-    follow_up_sync::FollowUpSyncInput,
+    follow_up_sync::{ExternalReadInput, FollowUpSyncInput, OutsideChangesInput},
     response::ResponseAdapter,
     service::{IndexBuildTask, WorkspaceService, WorkspaceSession},
 };
@@ -115,7 +115,7 @@ impl ServerHandler for WorkspaceMcpService {
         Ok(GetTaskResult::new(tasks::detailed(&task)))
     }
 
-    /// The retained `tasks/list` and internal `magistr/followUpSync`.
+    /// The retained `tasks/list` and internal follow-up observation requests.
     async fn on_custom_request(
         &self,
         request: CustomRequest,
@@ -149,18 +149,33 @@ impl ServerHandler for WorkspaceMcpService {
                     .service
                     .observe_follow_ups(&input)
                     .await
-                    .map_err(|err| {
-                        let data = Some(json!({ "code": err.kind.code() }));
-                        match err.kind {
-                            ErrorKind::PatternInvalid | ErrorKind::PathOutsideWorkspace => {
-                                ErrorData::invalid_params(err.message, data)
-                            }
-                            _ => ErrorData::internal_error(err.message, data),
-                        }
-                    })?;
-                let value = serde_json::to_value(out)
-                    .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
-                Ok(CustomResult::new(value))
+                    .map_err(map_custom_workspace_error)?;
+                serialize_custom_result(out)
+            }
+            "magistr/recordExternalRead" => {
+                let params = request.params.ok_or_else(|| {
+                    ErrorData::invalid_params("Missing external read payload", None)
+                })?;
+                let input: ExternalReadInput = serde_json::from_value(params)
+                    .map_err(|err| ErrorData::invalid_params(err.to_string(), None))?;
+                let out = self
+                    .service
+                    .record_external_read(&input)
+                    .map_err(map_custom_workspace_error)?;
+                serialize_custom_result(out)
+            }
+            "magistr/observeOutsideChanges" => {
+                let input: OutsideChangesInput = match request.params {
+                    Some(params) if !params.is_null() => serde_json::from_value(params)
+                        .map_err(|err| ErrorData::invalid_params(err.to_string(), None))?,
+                    _ => OutsideChangesInput::default(),
+                };
+                let out = self
+                    .service
+                    .observe_outside_changes(&input)
+                    .await
+                    .map_err(map_custom_workspace_error)?;
+                serialize_custom_result(out)
             }
             _ => Err(ErrorData::new(
                 ErrorCode::METHOD_NOT_FOUND,
@@ -169,4 +184,20 @@ impl ServerHandler for WorkspaceMcpService {
             )),
         }
     }
+}
+
+fn map_custom_workspace_error(err: WorkspaceError) -> ErrorData {
+    let data = Some(json!({ "code": err.kind.code() }));
+    match err.kind {
+        ErrorKind::PatternInvalid | ErrorKind::PathOutsideWorkspace => {
+            ErrorData::invalid_params(err.message, data)
+        }
+        _ => ErrorData::internal_error(err.message, data),
+    }
+}
+
+fn serialize_custom_result<T: serde::Serialize>(value: T) -> Result<CustomResult, ErrorData> {
+    let value = serde_json::to_value(value)
+        .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+    Ok(CustomResult::new(value))
 }

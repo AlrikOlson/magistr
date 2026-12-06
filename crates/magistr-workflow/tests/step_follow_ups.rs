@@ -19,16 +19,19 @@ use magistr_workflow::run::application::{
 use magistr_workflow::run::domain::check::CheckType;
 use magistr_workflow::run::domain::follow_up::{
     FollowUpCause, FollowUpConfidence, FollowUpDisposition, FollowUpKind, FollowUpLocation,
-    FollowUpStatus,
+    FollowUpStatus, StepFollowUp,
 };
 use magistr_workflow::run::domain::step::StepType;
 use magistr_workflow::run::engine::RunEngine;
 use magistr_workflow::run::persistence::{Persistence, PersistenceConfig};
-use magistr_workflow::run::{FollowUpCursor, RunService};
+use magistr_workflow::run::{
+    DEFAULT_EDIT_FOLLOW_UP_MAX_BYTES, DEFAULT_EDIT_FOLLOW_UP_MAX_ITEMS, FollowUpCursor, RunService,
+    format_edit_follow_ups, format_open_follow_up_count_line, format_outside_changes_message,
+};
 use rmcp::model::{
     CallToolRequestParams, ClientRequest, CustomRequest, ErrorCode, RequestMetaObject, ServerResult,
 };
-use rmcp::service::{RoleClient, RunningService};
+use rmcp::service::{PeerRequestOptions, RoleClient, RunningService};
 use rmcp::{ClientHandler, ServiceError, ServiceExt};
 use serde_json::{Value, json};
 
@@ -1779,4 +1782,623 @@ fn follow_up_port_reopen_syncs_latest_seq_and_manifest_without_manual_sync() {
     caller_read_seq.store(41, Ordering::SeqCst);
     let done = run.complete_step("s1", vec![]).unwrap().value;
     assert_eq!(done.follow_ups[0].status, FollowUpStatus::LookedAt);
+}
+
+fn make_follow_up_item(
+    path: &str,
+    disposition: FollowUpDisposition,
+    line: Option<u64>,
+    column: Option<u32>,
+    causes: Vec<FollowUpCause>,
+) -> StepFollowUp {
+    StepFollowUp {
+        path: path.to_owned(),
+        kind: FollowUpKind::Source,
+        disposition,
+        confidence: FollowUpConfidence::High,
+        status: FollowUpStatus::Open,
+        session_id: Some("sess-1".into()),
+        causes,
+        location: FollowUpLocation {
+            line,
+            column,
+            excerpt: None,
+        },
+        target_hash_at_open: Some("th1".into()),
+        read_watermark_seq: 1,
+        affected_at_ms: 100,
+        handed_to_step: None,
+        handed_from_step: None,
+        dismissal: None,
+        resolved_target_hash: None,
+    }
+}
+
+#[test]
+fn apply_follow_up_sync_populates_caused_follow_ups_and_open_count() {
+    let (_plan, run, _decision) = composed_cases();
+    run.set_goal("Goal".into(), vec![], vec![], "task:t1".into())
+        .unwrap();
+    run.add_step(
+        "s1".into(),
+        "Step 1".into(),
+        StepType::Implement,
+        None,
+        None,
+    )
+    .unwrap();
+    run.start_step_for_session("s1", Some("sess-1")).unwrap();
+
+    let first = run
+        .apply_follow_up_sync(ApplyFollowUpSync {
+            session_id: Some("sess-1".into()),
+            edited_files: vec!["src/same_wave.rs".into()],
+            probed_current_hashes: BTreeMap::from([(
+                "src/same_wave.rs".into(),
+                Some("h-wave".into()),
+            )]),
+            candidates: vec![
+                candidate("docs/a.md", FollowUpDisposition::Shown, "h1", None, None),
+                candidate(
+                    "src/same_wave.rs",
+                    FollowUpDisposition::Blocking,
+                    "h1",
+                    Some("h-wave"),
+                    Some(4),
+                ),
+                candidate(
+                    "src/b.rs",
+                    FollowUpDisposition::Blocking,
+                    "h1",
+                    Some("tb"),
+                    Some(12),
+                ),
+                candidate(
+                    "src/a.rs",
+                    FollowUpDisposition::Blocking,
+                    "h1",
+                    Some("ta"),
+                    Some(8),
+                ),
+            ],
+            ..Default::default()
+        })
+        .unwrap()
+        .value;
+
+    assert_eq!(first.open_count, 3);
+    assert_eq!(first.open_blocking_count, 2);
+    let caused_paths: Vec<&str> = first
+        .caused_follow_ups
+        .iter()
+        .map(|i| i.path.as_str())
+        .collect();
+    assert_eq!(caused_paths, vec!["src/b.rs", "src/a.rs", "docs/a.md"]);
+
+    let mut refreshed_cand = candidate(
+        "src/a.rs",
+        FollowUpDisposition::Blocking,
+        "h9",
+        Some("ta"),
+        Some(10),
+    );
+    refreshed_cand.causes = vec![FollowUpCause {
+        source_path: "src/extra.rs".into(),
+        source_hash: Some("h9".into()),
+        symbol: Some("extra_fn".into()),
+        symbol_change: Some("body_changed".into()),
+        reason: "changed".into(),
+    }];
+    let refreshed = run
+        .apply_follow_up_sync(ApplyFollowUpSync {
+            session_id: Some("sess-1".into()),
+            candidates: vec![refreshed_cand],
+            ..Default::default()
+        })
+        .unwrap()
+        .value;
+    assert_eq!(refreshed.caused_follow_ups.len(), 1);
+    assert_eq!(refreshed.caused_follow_ups[0].path, "src/a.rs");
+    assert_eq!(refreshed.caused_follow_ups[0].causes.len(), 2);
+}
+
+#[test]
+fn apply_follow_up_sync_excludes_unchanged_clears_and_foreign_sessions() {
+    let (_plan, run, _decision) = composed_cases();
+    run.set_goal("Goal".into(), vec![], vec![], "task:t1".into())
+        .unwrap();
+    run.add_step(
+        "s1".into(),
+        "Step 1".into(),
+        StepType::Implement,
+        None,
+        None,
+    )
+    .unwrap();
+    run.start_step_for_session("s1", Some("sess-1")).unwrap();
+    run.apply_follow_up_sync(ApplyFollowUpSync {
+        session_id: Some("sess-1".into()),
+        candidates: vec![
+            candidate(
+                "src/b.rs",
+                FollowUpDisposition::Blocking,
+                "h1",
+                Some("tb"),
+                Some(12),
+            ),
+            candidate("docs/a.md", FollowUpDisposition::Shown, "h1", None, None),
+        ],
+        ..Default::default()
+    })
+    .unwrap();
+
+    let cleared = run
+        .apply_follow_up_sync(ApplyFollowUpSync {
+            session_id: Some("sess-1".into()),
+            read_cleared: vec![ReadClearedFile {
+                path: "src/b.rs".into(),
+                resolved_hash: "tb".into(),
+            }],
+            ..Default::default()
+        })
+        .unwrap()
+        .value;
+    assert!(cleared.caused_follow_ups.is_empty());
+    assert_eq!(cleared.open_count, 1);
+    assert_eq!(cleared.open_blocking_count, 0);
+
+    let repeat_unchanged = run
+        .apply_follow_up_sync(ApplyFollowUpSync {
+            session_id: Some("sess-1".into()),
+            candidates: vec![candidate(
+                "src/b.rs",
+                FollowUpDisposition::Blocking,
+                "h1",
+                Some("tb"),
+                Some(12),
+            )],
+            ..Default::default()
+        })
+        .unwrap()
+        .value;
+    assert!(repeat_unchanged.caused_follow_ups.is_empty());
+    assert_eq!(repeat_unchanged.open_count, 1);
+
+    let drifted = run
+        .apply_follow_up_sync(ApplyFollowUpSync {
+            session_id: Some("sess-1".into()),
+            candidates: vec![candidate(
+                "src/b.rs",
+                FollowUpDisposition::Blocking,
+                "h2",
+                Some("tb"),
+                Some(14),
+            )],
+            ..Default::default()
+        })
+        .unwrap()
+        .value;
+    assert_eq!(drifted.reopened, vec!["src/b.rs"]);
+    assert_eq!(drifted.caused_follow_ups.len(), 1);
+    assert_eq!(drifted.caused_follow_ups[0].path, "src/b.rs");
+    assert_eq!(drifted.open_count, 2);
+    assert_eq!(drifted.open_blocking_count, 1);
+
+    let foreign = run
+        .apply_follow_up_sync(ApplyFollowUpSync {
+            session_id: Some("sess-foreign".into()),
+            candidates: vec![candidate(
+                "src/foreign.rs",
+                FollowUpDisposition::Blocking,
+                "hf",
+                Some("tf"),
+                None,
+            )],
+            ..Default::default()
+        })
+        .unwrap()
+        .value;
+    assert!(foreign.skipped_foreign_session);
+    assert!(foreign.caused_follow_ups.is_empty());
+    assert_eq!(foreign.open_count, 0);
+}
+
+#[test]
+fn delivery_formatters_enforce_plain_language_and_strict_bounds() {
+    assert_eq!(
+        format_edit_follow_ups(
+            &[],
+            DEFAULT_EDIT_FOLLOW_UP_MAX_BYTES,
+            DEFAULT_EDIT_FOLLOW_UP_MAX_ITEMS
+        ),
+        None
+    );
+    assert_eq!(
+        format_open_follow_up_count_line(0, 0),
+        "Follow-ups: 0 open (all handled)."
+    );
+    assert_eq!(
+        format_open_follow_up_count_line(3, 2),
+        "Follow-ups: 3 open (2 required before finishing the step)."
+    );
+    assert_eq!(
+        format_open_follow_up_count_line(2, 0),
+        "Follow-ups: 2 open (none block finishing the step)."
+    );
+    assert!(!format_open_follow_up_count_line(3, 2).contains('\n'));
+
+    let items = vec![
+        make_follow_up_item(
+            "docs/guide.md",
+            FollowUpDisposition::Shown,
+            None,
+            None,
+            vec![FollowUpCause {
+                source_path: "src/lib.rs".into(),
+                source_hash: None,
+                symbol: None,
+                symbol_change: None,
+                reason: "Mentions updated behavior".into(),
+            }],
+        ),
+        make_follow_up_item(
+            "src/caller_one.rs",
+            FollowUpDisposition::Blocking,
+            Some(14),
+            Some(9),
+            vec![
+                FollowUpCause {
+                    source_path: "src/lib.rs".into(),
+                    source_hash: Some("h1".into()),
+                    symbol: Some("foo".into()),
+                    symbol_change: Some("signature_changed".into()),
+                    reason: "signature_changed".into(),
+                },
+                FollowUpCause {
+                    source_path: "src/other.rs".into(),
+                    source_hash: Some("h2".into()),
+                    symbol: Some("bar".into()),
+                    symbol_change: Some("body_changed".into()),
+                    reason: "body_changed".into(),
+                },
+                FollowUpCause {
+                    source_path: "src/third.rs".into(),
+                    source_hash: Some("h3".into()),
+                    symbol: Some("baz".into()),
+                    symbol_change: Some("signature_and_body_changed".into()),
+                    reason: "signature_and_body_changed".into(),
+                },
+            ],
+        ),
+        make_follow_up_item(
+            "src/caller_two.rs",
+            FollowUpDisposition::Blocking,
+            Some(22),
+            None,
+            vec![FollowUpCause {
+                source_path: "src/added.rs".into(),
+                source_hash: None,
+                symbol: Some("new_fn".into()),
+                symbol_change: Some("added".into()),
+                reason: String::new(),
+            }],
+        ),
+    ];
+
+    let full = format_edit_follow_ups(&items, DEFAULT_EDIT_FOLLOW_UP_MAX_BYTES, 2).unwrap();
+    assert!(
+        full.contains("Follow-ups from this edit (3 total, 2 required before finishing the step):"),
+        "{full}"
+    );
+    assert!(full.contains("- src/caller_one.rs:14:9 [required]: mentions `foo` (signature changed in src/lib.rs); mentions `bar` (changed in src/other.rs) (+1 more)"), "{full}");
+    assert!(
+        full.contains(
+            "- src/caller_two.rs:22 [required]: mentions `new_fn` (added in src/added.rs)"
+        ),
+        "{full}"
+    );
+    assert!(full.contains("... and 1 more follow-up(s)."), "{full}");
+    assert!(!full.contains("signature_changed"), "{full}");
+    assert!(!full.contains("body_changed"), "{full}");
+    assert!(!full.contains("signature_and_body_changed"), "{full}");
+
+    let tight = format_edit_follow_ups(&items, 180, 10).unwrap();
+    assert!(tight.len() <= 180, "len={} text={tight}", tight.len());
+    assert!(
+        tight.contains("... and 2 more follow-up(s) (1 required before finishing the step)."),
+        "{tight}"
+    );
+
+    let shown_only =
+        format_edit_follow_ups(&items[..1], DEFAULT_EDIT_FOLLOW_UP_MAX_BYTES, 10).unwrap();
+    assert!(
+        shown_only
+            .contains("Related places from this edit (1 total, none block finishing the step):"),
+        "{shown_only}"
+    );
+    assert!(
+        shown_only.contains("Mentions updated behavior (from src/lib.rs)"),
+        "{shown_only}"
+    );
+
+    assert_eq!(format_outside_changes_message(&[], &items, 1600, 10), None);
+    let outside_files: Vec<String> = (1..=7).map(|n| format!("src/f{n}.rs")).collect();
+    let outside = format_outside_changes_message(&outside_files, &items, 260, 10).unwrap();
+    assert!(outside.len() <= 260, "len={} text={outside}", outside.len());
+    assert!(outside.starts_with("Changes made outside Magistr tools: src/f1.rs, src/f2.rs, src/f3.rs, src/f4.rs, src/f5.rs (+2 more)."), "{outside}");
+    assert!(
+        outside
+            .contains("Follow-ups from this edit (3 total, 2 required before finishing the step):"),
+        "{outside}"
+    );
+}
+
+#[test]
+fn format_edit_follow_ups_handles_utf8_truncation_and_deduplication() {
+    let items = vec![
+        make_follow_up_item(
+            "src/dup.rs",
+            FollowUpDisposition::Shown,
+            None,
+            None,
+            vec![FollowUpCause {
+                source_path: "src/a.rs".into(),
+                source_hash: None,
+                symbol: Some("alpha".into()),
+                symbol_change: Some("added".into()),
+                reason: String::new(),
+            }],
+        ),
+        make_follow_up_item(
+            "src/dup.rs",
+            FollowUpDisposition::Blocking,
+            Some(9),
+            None,
+            vec![FollowUpCause {
+                source_path: "src/b_éééééééééé.rs".into(),
+                source_hash: None,
+                symbol: Some("beta_long_identifier_name".into()),
+                symbol_change: Some("removed".into()),
+                reason: String::new(),
+            }],
+        ),
+    ];
+    let formatted = format_edit_follow_ups(&items, 120, 10).unwrap();
+    assert!(
+        formatted.len() <= 120,
+        "len={} text={formatted}",
+        formatted.len()
+    );
+    assert!(formatted.contains("1 total, 1 required"), "{formatted}");
+    assert!(formatted.contains("..."), "{formatted}");
+}
+
+async fn call_custom_with_session(
+    client: &RunningService<RoleClient, TestClient>,
+    method: &str,
+    params: Option<Value>,
+    session_id: &str,
+) -> Result<Value, ServiceError> {
+    let mut meta = RequestMetaObject::new();
+    meta.insert("magistr/sessionId".into(), json!(session_id));
+    let req = ClientRequest::CustomRequest(CustomRequest::new(method, params));
+    let reply = client
+        .peer()
+        .send_cancellable_request(req, PeerRequestOptions::no_options().with_meta(meta))
+        .await?
+        .await_response()
+        .await?;
+    let ServerResult::CustomResult(res) = reply else {
+        panic!("expected CustomResult, got {reply:?}");
+    };
+    Ok(res.0)
+}
+
+#[tokio::test]
+async fn mcp_run_follow_up_report_tracks_transitions_and_sessions() {
+    let run_uc = RunUseCases::new(Arc::new(Mutex::new(RunEngine::new("proj".into()))))
+        .with_decision(new_decision());
+    run_uc
+        .set_goal("Scope A".into(), vec![], vec![], "scope-a".into())
+        .unwrap();
+    run_uc
+        .add_step(
+            "s1".into(),
+            "Step 1".into(),
+            StepType::Implement,
+            None,
+            None,
+        )
+        .unwrap();
+    run_uc.start_step_for_session("s1", Some("sess-a")).unwrap();
+
+    let mut cfg = DecisionConfig::default();
+    cfg.display.color_output = false;
+    let unified = UnifiedService::new(
+        DecisionService::new(ReasoningServer::new(cfg)),
+        RunService::from_use_cases(run_uc.clone()),
+        PlanService::new(PlanEngine::new("proj".into()), run_uc.clone()),
+        RequestService::new(RequestEngine::new("proj".into())),
+    );
+    let (server_io, client_io) = tokio::io::duplex(256 * 1024);
+    let handle = tokio::spawn(async move {
+        let running = unified.serve(server_io).await.unwrap();
+        let _ = running.waiting().await;
+    });
+    let client = TestClient.serve(client_io).await.unwrap();
+
+    let steady_zero =
+        call_custom_with_session(&client, "magistr/runFollowUpReport", None, "sess-a")
+            .await
+            .unwrap();
+    assert_eq!(steady_zero["changed"], false);
+    assert!(steady_zero.get("count_line").is_none());
+
+    run_uc
+        .apply_follow_up_sync(ApplyFollowUpSync {
+            session_id: Some("sess-a".into()),
+            candidates: vec![
+                candidate(
+                    "src/one.rs",
+                    FollowUpDisposition::Blocking,
+                    "h1",
+                    Some("t1"),
+                    Some(5),
+                ),
+                candidate("docs/two.md", FollowUpDisposition::Shown, "h1", None, None),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let peek = call_custom(
+        &client,
+        "magistr/runFollowUpReport",
+        Some(json!({ "session_id": "sess-a", "acknowledge": false })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(peek["previous_open_count"], 0);
+    assert_eq!(peek["open_count"], 2);
+    assert_eq!(peek["open_blocking_count"], 1);
+    assert_eq!(peek["changed"], true);
+
+    let ack_two = call_custom_with_session(&client, "magistr/runFollowUpReport", None, "sess-a")
+        .await
+        .unwrap();
+    assert_eq!(ack_two["changed"], true);
+    assert_eq!(
+        ack_two["count_line"],
+        "Follow-ups: 2 open (1 required before finishing the step)."
+    );
+
+    let steady_two = call_custom_with_session(&client, "magistr/runFollowUpReport", None, "sess-a")
+        .await
+        .unwrap();
+    assert_eq!(steady_two["changed"], false);
+    assert!(steady_two.get("count_line").is_none());
+
+    let other_sess = call_custom_with_session(&client, "magistr/runFollowUpReport", None, "sess-b")
+        .await
+        .unwrap();
+    assert_eq!(other_sess["open_count"], 0);
+    assert_eq!(other_sess["changed"], false);
+
+    run_uc
+        .apply_follow_up_sync(ApplyFollowUpSync {
+            session_id: Some("sess-a".into()),
+            read_cleared: vec![ReadClearedFile {
+                path: "src/one.rs".into(),
+                resolved_hash: "t1".into(),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let one_left = call_custom_with_session(&client, "magistr/runFollowUpReport", None, "sess-a")
+        .await
+        .unwrap();
+    assert_eq!(one_left["previous_open_count"], 2);
+    assert_eq!(one_left["open_count"], 1);
+    assert_eq!(one_left["open_blocking_count"], 0);
+    assert_eq!(one_left["changed"], true);
+    assert_eq!(
+        one_left["count_line"],
+        "Follow-ups: 1 open (none block finishing the step)."
+    );
+
+    run_uc
+        .dismiss_follow_up(Some("s1"), "docs/two.md", "Reviewed")
+        .unwrap();
+    let zero_left = call_custom_with_session(&client, "magistr/runFollowUpReport", None, "sess-a")
+        .await
+        .unwrap();
+    assert_eq!(zero_left["previous_open_count"], 1);
+    assert_eq!(zero_left["open_count"], 0);
+    assert_eq!(zero_left["changed"], true);
+    assert_eq!(zero_left["count_line"], "Follow-ups: 0 open (all handled).");
+
+    let _ = client.cancel().await;
+    handle.abort();
+}
+
+#[test]
+fn reported_open_follow_ups_survive_saved_cycles_reload_and_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let persistence = Persistence::new(&PersistenceConfig {
+        enabled: true,
+        data_dir: dir.path().into(),
+    });
+    let mut engine = RunEngine::new("proj".into()).with_persistence(persistence.clone());
+    engine
+        .set_goal("Scope A".into(), vec![], vec![], "scope-a".into())
+        .unwrap();
+    engine
+        .add_step(
+            "s1".into(),
+            "Step 1".into(),
+            StepType::Implement,
+            None,
+            None,
+        )
+        .unwrap();
+    engine.start_step_for_session("s1", Some("sess-a")).unwrap();
+    engine
+        .apply_follow_up_sync(ApplyFollowUpSync {
+            session_id: Some("sess-a".into()),
+            candidates: vec![candidate(
+                "src/one.rs",
+                FollowUpDisposition::Blocking,
+                "h1",
+                Some("t1"),
+                Some(5),
+            )],
+            ..Default::default()
+        })
+        .unwrap();
+
+    let first_report = engine
+        .report_session_follow_ups(Some("sess-a"), true)
+        .unwrap();
+    assert!(first_report.changed);
+    assert_eq!(first_report.open_count, 1);
+
+    engine
+        .set_goal("Scope B".into(), vec![], vec![], "scope-b".into())
+        .unwrap();
+    let on_b = engine
+        .report_session_follow_ups(Some("sess-a"), true)
+        .unwrap();
+    assert_eq!(on_b.previous_open_count, 0);
+    assert_eq!(on_b.open_count, 0);
+    assert!(!on_b.changed);
+
+    engine
+        .set_goal("Back to A".into(), vec![], vec![], "scope-a".into())
+        .unwrap();
+    assert_eq!(
+        engine
+            .probe_follow_ups(Some("sess-a"))
+            .last_reported_open_count,
+        1
+    );
+    let steady_on_a = engine
+        .report_session_follow_ups(Some("sess-a"), true)
+        .unwrap();
+    assert!(!steady_on_a.changed);
+
+    let reloaded = RunEngine::new("proj".into()).with_persistence(persistence);
+    assert_eq!(
+        reloaded
+            .probe_follow_ups(Some("sess-a"))
+            .last_reported_open_count,
+        1
+    );
+
+    engine.reset().unwrap();
+    assert_eq!(
+        engine
+            .probe_follow_ups(Some("sess-a"))
+            .last_reported_open_count,
+        0
+    );
 }

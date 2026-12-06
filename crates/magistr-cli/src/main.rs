@@ -303,7 +303,7 @@ async fn run_cli() -> eyre::Result<()> {
         }
         Command::Lint { dir, suggest } => commands::config::cmd_lint(&dir, suggest, &*renderer),
         Command::Doctor { dir } => commands::config::cmd_doctor(&dir, &*renderer).await,
-        Command::Guard { event, dir } => commands::config::cmd_guard(event, &dir),
+        Command::Guard { event, dir } => commands::config::cmd_guard(event, &dir).await,
         Command::Export { dir, output: out } => {
             commands::config::cmd_export(&dir, out.as_deref(), &*renderer)
         }
