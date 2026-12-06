@@ -3,8 +3,13 @@ use super::*;
 #[test]
 fn source_and_results_are_encoded_as_data_in_the_sandbox() {
     let receipt =
-        json!({"operation":"read","arguments":{"file":"a"},"result":{"text":"quote\"\n"}});
-    let wrapped = program("return magistr.call('read', {file:'a'});", &[receipt]);
+        json!({"operation":"read","arguments":{"file":"a"},"result":{"text":"quote\"\n\\tail"}});
+    let wrapped = program(
+        "return magistr.call('read', {file:'a'});",
+        std::slice::from_ref(&receipt),
+    );
+    assert!(wrapped.contains("const history = JSON.parse(\""));
+    assert_eq!(decode_history(&wrapped), vec![receipt]);
     assert!(wrapped.contains("JSON.stringify(prior.arguments)"));
     assert!(wrapped.contains("history.length"));
     assert!(wrapped.contains(")(magistr, undefined)"));

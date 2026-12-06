@@ -51,7 +51,8 @@ mod process_tests;
 mod cache_tests;
 
 /// Cap on captured guest stdout/stderr, per stream.
-const OUTPUT_PIPE_CAPACITY: usize = 64 * 1024;
+const STDOUT_PIPE_CAPACITY: usize = 2 * 1024 * 1024;
+const STDERR_PIPE_CAPACITY: usize = 64 * 1024;
 
 /// The one resource policy every guest runs under (SDD §8.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2361,8 +2362,8 @@ pub fn run_wasi_module(
         Err(e) => return Ok(invalid(e.to_string())),
     };
 
-    let stdout = MemoryOutputPipe::new(OUTPUT_PIPE_CAPACITY);
-    let stderr = MemoryOutputPipe::new(OUTPUT_PIPE_CAPACITY);
+    let stdout = MemoryOutputPipe::new(STDOUT_PIPE_CAPACITY);
+    let stderr = MemoryOutputPipe::new(STDERR_PIPE_CAPACITY);
     let wasi = WasiCtxBuilder::new()
         .args(argv)
         .stdout(stdout.clone())

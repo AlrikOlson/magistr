@@ -90,16 +90,7 @@ impl ServerHandler for TestWorkspaceProxy {
 }
 
 fn eval_single_call_script(src: &str) -> Value {
-    let start = src
-        .find("const history = ")
-        .map(|idx| idx + "const history = ".len())
-        .expect("composition script must embed const history");
-    let end = src[start..]
-        .find(";\nlet cursor = 0;")
-        .map(|offset| start + offset)
-        .expect("composition script must terminate history array");
-    let history: Vec<Value> =
-        serde_json::from_str(&src[start..end]).expect("parse composition history");
+    let history = crate::unified_mcp::composition::decode_history(src);
 
     let body_start = src
         .find("const value = (function(magistr, workspace) {\n")

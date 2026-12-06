@@ -244,3 +244,65 @@ async fn generated_workspace_launch_reads_and_searches_relocated_workspace_from_
         fixture.assert_no_plan_files();
     }
 }
+
+#[tokio::test]
+async fn execute_composes_large_run_and_plan_payloads_without_exhausting_sandbox_fuel() {
+    let fixture = Fixture::relocated();
+    // Each file stays well under read's 800-line / 46,080-byte per-call cap
+    // while composing both >70 KB in the final return value (crossing the
+    // legacy 50M fuel cap and 64 KiB WASI stdout pipe cap).
+    let chunk = format!("// {}\n", "x".repeat(86)).repeat(450);
+    std::fs::write(fixture.root.join("src/chunk_a.rs"), &chunk).expect("write chunk_a");
+    std::fs::write(fixture.root.join("src/chunk_b.rs"), &chunk).expect("write chunk_b");
+
+    let (client, child) = connect(fixture.command("magistr", &fixture.root)).await;
+
+    let seeded_run = call(
+        &client,
+        "execute",
+        json!({
+            "source": "return magistr.call('run_open', { description: 'Verify large composition receipts', acceptance_criteria: ['no fuel or pipe error'], scope: 'test' });"
+        }),
+    )
+    .await;
+    assert_eq!(seeded_run["ok"], true, "seed_run failed: {seeded_run}");
+    call(
+        &client,
+        "arrange_steps",
+        json!({ "action": "add", "step_id": "step-1", "title": "Step 1", "step_type": "implement" }),
+    )
+    .await;
+    call(&client, "start_step", json!({ "step_id": "step-1" })).await;
+
+    let seeded_plan = call(
+        &client,
+        "execute",
+        json!({
+            "source": "return magistr.call('plan_add_task', { id: 't-0', title: 'Verify overview plan_status', feature: 'Large', acceptance: ['done'] });"
+        }),
+    )
+    .await;
+    assert_eq!(seeded_plan["ok"], true, "seed_plan failed: {seeded_plan}");
+
+    let overview = call(
+        &client,
+        "execute",
+        json!({
+            "source": "return { run: magistr.call('run_status', {}), plan: magistr.call('plan_status', {}), a: magistr.call('read', { file: 'src/chunk_a.rs', budget: 60000 }), b: magistr.call('read', { file: 'src/chunk_b.rs', budget: 60000 }) };"
+        }),
+    )
+    .await;
+    assert_eq!(overview["ok"], true, "overview execute failed: {overview}");
+    assert_eq!(overview["value"]["run"]["active_step"]["id"], "step-1");
+    assert_eq!(overview["value"]["plan"]["counts"]["total"], 1);
+    let value_len = serde_json::to_string(&overview["value"])
+        .expect("serialize overview value")
+        .len();
+    assert!(
+        value_len > 70_000,
+        "expected >70 KB return value (above legacy 64 KiB stdout pipe cap), got {value_len}"
+    );
+
+    stop(client, child).await;
+    fixture.assert_no_plan_files();
+}

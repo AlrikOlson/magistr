@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 const MAX_RECEIPT_BYTES: usize = 1024 * 1024;
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MAX_OPERATIONS: u64 = 32;
+const SANDBOX_FUEL_PER_ROUND: u64 = 500_000_000;
+const SANDBOX_MEMORY_CAP_BYTES: usize = 64 * 1024 * 1024;
+const SANDBOX_RESPONSE_BUDGET: u64 = 262_144;
 
 #[derive(serde::Deserialize, rmcp::schemars::JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -61,9 +64,20 @@ pub(super) async fn execute(
             ));
         }
         let program = program(source, &receipts);
-        let evaluated = client::call(&service.workspace, "script", json!({
-            "source":program,"dryRun":true,"fuel":50000000,"memoryCapBytes":33554432,"budget":20000
-        }), context.meta.clone(), context.ct.clone()).await;
+        let evaluated = client::call(
+            &service.workspace,
+            "script",
+            json!({
+                "source": program,
+                "dryRun": true,
+                "fuel": SANDBOX_FUEL_PER_ROUND,
+                "memoryCapBytes": SANDBOX_MEMORY_CAP_BYTES,
+                "budget": SANDBOX_RESPONSE_BUDGET
+            }),
+            context.meta.clone(),
+            context.ct.clone(),
+        )
+        .await;
         let result = match evaluated {
             Ok(result) => result,
             Err(error) => {
@@ -155,9 +169,15 @@ fn stopped(receipts: Vec<Value>, failure: Value) -> CallToolResult {
 }
 
 fn program(source: &str, receipts: &[Value]) -> String {
+    // Parse receipts via QuickJS's native JSON.parse rather than JS object-literal
+    // syntax so large payloads stay within the per-round WASM fuel ceiling.
+    let history_json = serde_json::to_string(&Value::Array(receipts.to_vec()))
+        .expect("serialize composition receipts");
+    let history_literal =
+        serde_json::to_string(&history_json).expect("encode composition receipts string literal");
     format!(
         r#"
-const history = {history};
+const history = JSON.parse({history_literal});
 let cursor = 0;
 let pending = null;
 const marker = {{}};
@@ -185,9 +205,24 @@ try {{
     if (error === marker && pending) return pending;
     throw error;
 }}
-"#,
-        history = Value::Array(receipts.to_vec())
+"#
     )
+}
+
+#[cfg(test)]
+pub(super) fn decode_history(src: &str) -> Vec<Value> {
+    let prefix = "const history = JSON.parse(";
+    let start = src
+        .find(prefix)
+        .map(|idx| idx + prefix.len())
+        .expect("composition script must embed JSON.parse history");
+    let end = src[start..]
+        .find(");\nlet cursor = 0;")
+        .map(|offset| start + offset)
+        .expect("composition script must terminate history JSON.parse call");
+    let encoded: String =
+        serde_json::from_str(&src[start..end]).expect("parse composition history literal");
+    serde_json::from_str(&encoded).expect("parse composition history JSON")
 }
 
 #[cfg(test)]

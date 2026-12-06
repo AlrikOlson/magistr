@@ -270,16 +270,7 @@ impl ServerHandler for StubWorkspace {
                 .and_then(|args| args.get("source"))
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let start = src
-                .find("const history = ")
-                .map(|idx| idx + "const history = ".len())
-                .expect("composition script must embed const history");
-            let end = src[start..]
-                .find(";\nlet cursor = 0;")
-                .map(|offset| start + offset)
-                .expect("composition script must terminate history array");
-            let history: Vec<Value> =
-                serde_json::from_str(&src[start..end]).expect("parse composition history");
+            let history = crate::unified_mcp::composition::decode_history(src);
             let frame = if let Some(first) = history.first() {
                 json!({ "kind": "done", "value": first["result"].clone() })
             } else if src.contains("magistr.call('decision_log'")
