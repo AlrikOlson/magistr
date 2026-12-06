@@ -10,20 +10,27 @@ import html
 import json
 from pathlib import Path
 import re
+import struct
 import sys
 
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(str(Path(__file__).resolve().parents[1]).removeprefix("\\\\?\\")).resolve()
-OVERVIEW_HTML_PATH = ROOT / "crates/magistr-workflow/src/mcp/views/overview.html"
+VIEWS_DIR = ROOT / "crates/magistr-workflow/src/mcp/views"
+OVERVIEW_HTML_PATH = VIEWS_DIR / "overview.html"
+CHECK_CARD_HTML_PATH = VIEWS_DIR / "check-card.html"
+STEP_RECEIPT_HTML_PATH = VIEWS_DIR / "step-receipt.html"
 MAX_HTML_BYTES = 10 * 1024 * 1024
+MAX_INLINE_HEIGHT = 800
 
 FORBIDDEN_PATTERNS = [
     ("external_http", re.compile(r"https?://", re.IGNORECASE)),
     ("external_ws", re.compile(r"wss?://", re.IGNORECASE)),
+    ("external_protocol_relative", re.compile(r"(?:^|[\s\"'=(])//", re.MULTILINE)),
     ("fetch_call", re.compile(r"\bfetch\s*\(")),
     ("xmlhttprequest", re.compile(r"\bXMLHttpRequest\b")),
     ("websocket", re.compile(r"\bWebSocket\b")),
+    ("event_source", re.compile(r"\bEventSource\b")),
     ("local_storage", re.compile(r"\blocalStorage\b")),
     ("session_storage", re.compile(r"\bsessionStorage\b")),
     ("indexed_db", re.compile(r"\bindexedDB\b")),
@@ -328,6 +335,7 @@ def build_host_html(
   const cfg = {harness_config};
   window.__harness = {{
     messages: [],
+    sizeChanged: [],
     initializedSent: false,
     initializedAck: false,
     pingReplies: [],
@@ -347,6 +355,11 @@ def build_host_html(
     const frame = document.getElementById("app-frame");
     const frameWin = frame && frame.contentWindow;
     if (!frameWin) return;
+
+    if (msg.method === "ui/notifications/size-changed") {{
+      window.__harness.sizeChanged.push(msg);
+      return;
+    }}
 
     if (msg.method === "ui/initialize" && msg.id !== undefined) {{
       window.__harness.initializedSent = true;
@@ -548,12 +561,103 @@ RUNTIME_SANDBOX_SPY = """
 """
 
 
-def verify_static_sandbox(view_html: str, view_bytes: bytes) -> None:
-    assert 0 < len(view_bytes) <= MAX_HTML_BYTES, f"overview.html byte length out of range: {len(view_bytes)}"
-    assert "<!doctype html>" in view_html, "overview.html must include <!doctype html>"
-    for label, pattern in FORBIDDEN_PATTERNS:
+def verify_static_sandbox(
+    view_html: str,
+    view_bytes: bytes,
+    label: str = "overview.html",
+    forbid_tools_call: bool = False,
+) -> None:
+    assert 0 < len(view_bytes) <= MAX_HTML_BYTES, f"{label} byte length out of range: {len(view_bytes)}"
+    assert "<!doctype html>" in view_html, f"{label} must include <!doctype html>"
+    for label_pat, pattern in FORBIDDEN_PATTERNS:
         match = pattern.search(view_html)
-        assert match is None, f"Forbidden sandbox pattern {label!r} matched {match.group(0)!r} in overview.html"
+        assert match is None, f"Forbidden sandbox pattern {label_pat!r} matched {match.group(0)!r} in {label}"
+    if forbid_tools_call:
+        assert "tools/call" not in view_html, f"Immutable inline view {label} must not reference tools/call"
+
+
+def png_dimensions(png_bytes: bytes) -> tuple[int, int]:
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n", "Invalid PNG signature"
+    w, h = struct.unpack(">II", png_bytes[16:24])
+    return int(w), int(h)
+
+
+def assert_inline_card_bounds(frame, viewport_width: int, label: str) -> dict[str, int]:
+    metrics = frame.evaluate(
+        """(vw) => {
+          const doc = document.documentElement;
+          const visible = (el) => {
+            if (!el || el.closest("[hidden]")) return false;
+            const st = getComputedStyle(el);
+            return st.display !== "none" && st.visibility !== "hidden";
+          };
+          const boxOf = (el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              text: (el.textContent || "").trim().slice(0, 48),
+              x: r.x,
+              y: r.y,
+              width: r.width,
+              height: r.height
+            };
+          };
+          const allLeafs = Array.from(document.querySelectorAll(
+            "h1, .pill, .snapshot-badge, .reused-source, .metric-item, .banner, .cmd-block, .output-pre, .mini-row, .artifact-chip, .omitted-banner"
+          )).filter(visible).map(boxOf);
+          const groups = [
+            ".badges", ".metrics-row", ".totals-row", ".row-list", ".artifacts-list", ".results-summary"
+          ].flatMap((sel) =>
+            Array.from(document.querySelectorAll(sel))
+              .filter(visible)
+              .map((g) => Array.from(g.children).filter(visible).map(boxOf))
+          );
+          const shell = document.querySelector(".app-shell");
+          const contentHeight = shell ? Math.ceil(shell.getBoundingClientRect().height) : Math.ceil(doc.scrollHeight);
+          return {
+            scrollWidth: Math.ceil(doc.scrollWidth),
+            clientWidth: Math.ceil(doc.clientWidth),
+            scrollHeight: Math.ceil(doc.scrollHeight),
+            clientHeight: Math.ceil(doc.clientHeight),
+            contentHeight,
+            allLeafs,
+            groups
+          };
+        }""",
+        viewport_width,
+    )
+    assert metrics["scrollWidth"] <= metrics["clientWidth"], (
+        f"{label}: horizontal overflow at {viewport_width}px: "
+        f"scrollWidth={metrics['scrollWidth']} > clientWidth={metrics['clientWidth']}"
+    )
+    assert 0 < metrics["contentHeight"] <= MAX_INLINE_HEIGHT, (
+        f"{label}: content height {metrics['contentHeight']}px exceeds {MAX_INLINE_HEIGHT}px cap at {viewport_width}px"
+    )
+    assert 0 < metrics["scrollHeight"] <= MAX_INLINE_HEIGHT, (
+        f"{label}: rendered height {metrics['scrollHeight']}px exceeds {MAX_INLINE_HEIGHT}px cap at {viewport_width}px"
+    )
+    assert metrics["allLeafs"], f"{label}: expected visible content elements"
+    for item in metrics["allLeafs"]:
+        assert item["width"] > 0 and item["height"] > 0, f"{label}: zero-sized element: {item}"
+        assert item["x"] >= -0.5, f"{label}: element starts off left edge: {item}"
+        assert item["x"] + item["width"] <= viewport_width + 0.5, (
+            f"{label}: element overflows right edge ({viewport_width}px): {item}"
+        )
+        assert item["y"] >= 0, f"{label}: element clipped above top edge: {item}"
+    for group in metrics["groups"]:
+        for i, a in enumerate(group):
+            for b in group[i + 1 :]:
+                overlap_x = min(a["x"] + a["width"], b["x"] + b["width"]) - max(a["x"], b["x"])
+                overlap_y = min(a["y"] + a["height"], b["y"] + b["height"]) - max(a["y"], b["y"])
+                assert not (overlap_x > 1.0 and overlap_y > 1.0), (
+                    f"{label}: overlapping elements at {viewport_width}px: {a} vs {b}"
+                )
+    return {
+        "scrollWidth": metrics["scrollWidth"],
+        "clientWidth": metrics["clientWidth"],
+        "scrollHeight": metrics["scrollHeight"],
+        "clientHeight": metrics["clientHeight"],
+        "contentHeight": metrics["contentHeight"],
+    }
 
 
 def launch_browser(playwright):
@@ -611,10 +715,10 @@ def assert_layout_bounds(frame, viewport_width: int) -> None:
             assert not (overlap_x > 1.0 and overlap_y > 1.0), f"Overlapping interactive controls: {a} vs {b}"
 
 
-def run_checks(capture_dir: Path | None) -> dict:
+def run_overview_checks(capture_dir: Path | None, write_receipt: bool = True) -> dict:
     view_bytes = OVERVIEW_HTML_PATH.read_bytes()
     view_html = view_bytes.decode("utf-8")
-    verify_static_sandbox(view_html, view_bytes)
+    verify_static_sandbox(view_html, view_bytes, label="overview.html")
 
     fixtures = build_fixtures()
     host_html = build_host_html(view_html, fixtures)
@@ -1146,6 +1250,7 @@ def run_checks(capture_dir: Path | None) -> dict:
 
     receipt = {
         "schema": 1,
+        "suite": "overview",
         "renderer": renderer,
         "renderer_version": renderer_version,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1156,7 +1261,1000 @@ def run_checks(capture_dir: Path | None) -> dict:
         "checks": checks,
         "passed": all(checks.values()),
     }
+    if capture_dir is not None and write_receipt:
+        (capture_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return receipt
+
+
+def build_inline_fixtures() -> dict:
+    fail_command = (
+        "cargo clippy -p magistr-workflow -p magistr-cli --all-targets "
+        "--message-format=short -- -D warnings"
+    )
+    long_fail_lines = [
+        f"$ {fail_command}",
+        "[exit 101; queue 14ms; execution 2890ms]",
+        "   Compiling magistr-workflow-contracts v0.1.0 (D:\\Code\\agents\\magistr\\crates\\magistr-workflow-contracts)",
+        "   Compiling magistr-workflow v0.1.0 (D:\\Code\\agents\\magistr\\crates\\magistr-workflow)",
+    ]
+    for idx in range(1, 58):
+        long_fail_lines.append(
+            f"note[step-{idx:02d}]: checking workflow module crates/magistr-workflow/src/mcp/module_{idx:02d}.rs "
+            f"for unused imports, dead_code, and missing capability guards under --all-targets"
+        )
+    long_fail_lines.extend(
+        [
+            "error: unused variable: `capabilities`",
+            "  --> crates/magistr-workflow/src/mcp/app_views.rs:42:9",
+            "   |",
+            "42 |         capabilities: Option<&ClientCapabilities>",
+            "   |         ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_capabilities`",
+            "error: could not compile `magistr-workflow` (lib) due to 1 previous error",
+        ]
+    )
+    long_fail_details = "\n".join(long_fail_lines)
+    assert len(long_fail_lines) >= 60 and len(long_fail_details) >= 4500
+
+    check_pass = {
+        "settlement": "applied",
+        "check": {
+            "value": {
+                "check_result_id": "cr-pass-01",
+                "type": "test",
+                "name": "magistr-workflow tests",
+                "passed": True,
+                "details": (
+                    "$ cargo nextest run -p magistr-workflow\n"
+                    "[exit 0; queue 11ms; execution 1420ms]\n"
+                    "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.72s\n"
+                    "    Starting 48 tests across 2 binaries (run ID: 92b14a)\n"
+                    "        PASS [   0.041s] magistr-workflow::mcp::app_views::tests::supports_mcp_apps\n"
+                    "        PASS [   0.088s] magistr-workflow::mcp::app_views::tests::decorate_tools_preserves_meta\n"
+                    "     Summary [   1.420s] 48 tests run: 48 passed, 0 skipped."
+                ),
+                "required": True,
+                "verified": True,
+                "command": "cargo nextest run -p magistr-workflow",
+                "exit_code": 0,
+                "results": {
+                    "total": 48,
+                    "passed": 48,
+                    "failed": 0,
+                    "skipped": 0,
+                    "duration_ms": 1420,
+                    "failures": [],
+                },
+                "timestamp": "2026-12-05T23:55:12Z",
+            },
+            "source": {"workspace_root": "D:\\Code\\agents\\magistr", "revision": "rev-100"},
+        },
+        "check_result": {
+            "id": "cr-pass-01",
+            "step_id": "agy-inline-cards",
+            "attempt": 1,
+            "execution": {"kind": "exited", "code": 0},
+            "freshness": {"freshness": "unchanged"},
+            "source_revision": "rev-100",
+            "duration_ms": 1420,
+        },
+    }
+
+    check_reused = {
+        "settlement": "applied",
+        "check": {
+            "value": {
+                "check_result_id": "cr-reused-02",
+                "type": "lint",
+                "name": "workspace-source",
+                "passed": True,
+                "details": "Reused verified evidence from unchanged inputs (cr-prev-01).",
+                "required": True,
+                "verified": True,
+                "command": "./scripts/workspace-source-check.sh",
+                "timestamp": "2026-12-05T23:55:30Z",
+            }
+        },
+        "check_result": {
+            "id": "cr-reused-02",
+            "step_id": "agy-inline-cards",
+            "attempt": 1,
+            "execution": {"kind": "reused", "check_result_id": "cr-prev-01"},
+            "freshness": {"freshness": "unchanged"},
+            "source_revision": "rev-100",
+            "duration_ms": 85,
+        },
+    }
+
+    check_fail = {
+        "settlement": "applied",
+        "check": {
+            "value": {
+                "check_result_id": "cr-fail-03",
+                "type": "lint",
+                "name": "magistr-workflow clippy",
+                "passed": False,
+                "details": long_fail_details,
+                "required": True,
+                "verified": True,
+                "command": fail_command,
+                "exit_code": 101,
+                "results": {
+                    "total": 12,
+                    "passed": 6,
+                    "failed": 6,
+                    "skipped": 0,
+                    "duration_ms": 2890,
+                    "failures": [
+                        {
+                            "name": "magistr_workflow::mcp::app_views::tests::capability_gate_preserves_plain_client_surface",
+                            "message": "assertion failed: plain client received unexpected UI metadata on finish_step response",
+                        },
+                        {
+                            "name": "magistr_workflow::mcp::app_views::tests::check_card_uri_registration_and_mime_type",
+                            "message": "missing resource registration for ui://magistr/check-card.html in capabilities list",
+                        },
+                        {
+                            "name": "magistr_workflow::mcp::app_views::tests::step_receipt_uri_registration_and_mime_type",
+                            "message": "missing resource registration for ui://magistr/step-receipt.html in capabilities list",
+                        },
+                        {
+                            "name": "magistr_workflow::run::mcp::handlers::tests::check_step_metadata_attaches_result_summary",
+                            "message": "expected ui metadata on check_step tool definition",
+                        },
+                        {
+                            "name": "magistr_workflow::run::mcp::handlers::tests::finish_step_receipt_records_execution_kind",
+                            "message": "missing magistr/stepReceipt execution and duration_ms fields",
+                        },
+                        {
+                            "name": "magistr_cli::unified_mcp::service::tests::ui_resources_and_capability_forwarding",
+                            "message": "expected 3 registered views and forwarded io.modelcontextprotocol/ui capability",
+                        },
+                    ],
+                },
+                "timestamp": "2026-12-05T23:55:48Z",
+            }
+        },
+        "check_result": {
+            "id": "cr-fail-03",
+            "step_id": "agy-inline-cards",
+            "attempt": 2,
+            "execution": {"kind": "exited", "code": 101},
+            "freshness": {"freshness": "unchanged"},
+            "source_revision": "rev-100",
+            "duration_ms": 2890,
+        },
+    }
+
+    wrapped_9_lines = "\n".join(
+        f"fail[{idx}]: crates/magistr-workflow/src/run/application/completion_check_{idx}.rs:142: "
+        + ("assertion failed comparing expected snapshot receipt payload " if idx < 9 else "error: could not compile `magistr-workflow`")
+        for idx in range(1, 10)
+    )
+    # Trim each line so the 9-line payload sits right near the 900-char ceiling and wraps heavily at 360px.
+    wrapped_9_lines = "\n".join(line[:98] for line in wrapped_9_lines.splitlines())
+    check_fail_worst = {
+        "settlement": "applied",
+        "check": {
+            "value": {
+                **check_fail["check"]["value"],
+                "details": wrapped_9_lines,
+                "results": {
+                    "total": 10,
+                    "passed": 5,
+                    "failed": 5,
+                    "skipped": 0,
+                    "duration_ms": 3140,
+                    "failures": check_fail["check"]["value"]["results"]["failures"][:5],
+                },
+            }
+        },
+        "check_result": check_fail["check_result"],
+    }
+
+    check_stale = {
+        "settlement": "stale",
+        "check_result": {
+            "id": "cr-stale-04",
+            "step_id": "agy-inline-cards",
+            "attempt": 3,
+            "execution": {"kind": "exited", "code": 0},
+            "freshness": {
+                "freshness": "changed",
+                "paths": ["crates/magistr-workflow/src/mcp/app_views.rs"],
+            },
+            "source_revision": "rev-101",
+            "duration_ms": 1120,
+        },
+    }
+
+    def trunc_head(text: str, limit: int) -> tuple[str, int]:
+        if len(text) <= limit:
+            return text, 0
+        kept = limit - 1
+        return text[:kept] + "…", len(text) - kept
+
+    def trunc_tail(text: str, limit: int) -> tuple[str, int]:
+        if len(text) <= limit:
+            return text, 0
+        kept = limit - 1
+        return "…" + text[-kept:], len(text) - kept
+
+    fail_chk_details, fail_chk_omitted = trunc_tail(
+        "python scripts/check-doc-links.py --strict --all-crates\n"
+        "Checking docs/architecture/overview.md, docs/development.md, and docs/reference/codex.md for broken links... "
+        "warning: unresolved draft anchor docs/reference/antigravity.md#inline-cards-draft-preview in step receipt reference; "
+        "1 non-blocking draft reference skipped while strict check exited 1.",
+        240,
+    )
+    reused_chk_details, reused_chk_omitted = trunc_head(
+        "Reused verified check_result cr-prev-01. Its command ./scripts/workspace-source-check.sh, selected inputs, "
+        "configuration, toolchain, and environment digests still match the current workspace snapshot without drift across crates/magistr-workflow and crates/magistr-cli.",
+        240,
+    )
+    pass_test_details, pass_test_omitted = trunc_head(
+        "$ cargo nextest run -p magistr-workflow\n"
+        "[exit 0; queue 11ms; execution 1420ms]\n"
+        "Finished `test` profile [unoptimized + debuginfo] target(s) in 0.72s — "
+        "Starting 48 tests across 2 binaries: 48 passed, 0 failed, 0 skipped; all app_views and run_use_cases checks succeeded.",
+        240,
+    )
+    pass_fmt_details, pass_fmt_omitted = trunc_head(
+        "$ cargo fmt --check --all\n"
+        "Checked crates/magistr-workflow, crates/magistr-cli, crates/magistr-core, crates/magistr-engine, "
+        "and crates/magistr-workflow-contracts: formatting verified clean with zero diff hunks across all workspace Rust source files.",
+        240,
+    )
+    pass_clippy_details, pass_clippy_omitted = trunc_head(
+        "$ cargo clippy -p magistr-workflow -p magistr-cli --all-targets -- -D warnings\n"
+        "Checking magistr-workflow, magistr-cli, and integration tests with warnings denied: zero warnings across library, binary, and test targets.",
+        240,
+    )
+    pass_pw_details, pass_pw_omitted = trunc_head(
+        "$ python scripts/mcp-app-views-check.py --suite inline-cards\n"
+        "Verified check-card.html and step-receipt.html sandbox isolation, theme switching, and inline viewport bounds across 360px and 680px.",
+        240,
+    )
+
+    prog_1_desc, prog_1_desc_omit = trunc_head(
+        "Created check-card.html with immutable snapshot rendering, capability-gated metadata, output tail/head truncation, "
+        "exact omitted line and character counters, and compact failure lists constrained cleanly within the 800px inline conversation frame across desktop and narrow viewports.",
+        280,
+    )
+    prog_1_res, prog_1_res_omit = trunc_head(
+        "Self-contained check-card.html ready with zero network/storage usage, zero tools/call invocations, "
+        "exact output shortening banner counters, and unclipped output lines inside the 800px inline card height budget.",
+        240,
+    )
+    prog_2_desc, prog_2_desc_omit = trunc_head(
+        "Updated step-receipt.html with compact 4-check and 3-progress display caps, failing-first ordering, "
+        "reused evidence badges, single-line artifact chips, and 2-line progress description clamping across 360px and 680px viewports.",
+        280,
+    )
+    prog_2_res, prog_2_res_omit = trunc_head(
+        "Fits 800px cap across both 360px and 680px viewports even with dense 240-character check details, "
+        "280-character progress descriptions, 240-character results, 3 artifacts, and omission banners.",
+        240,
+    )
+    prog_3_desc, prog_3_desc_omit = trunc_head(
+        "Wired RunUseCases::step_check_results and AppViews::build_step_receipt_snapshot in RunService::finish_step "
+        "to populate execution, reused, and duration_ms directly from canonical CheckResult records.",
+        280,
+    )
+    prog_3_res, prog_3_res_omit = trunc_head(
+        "All integration and Playwright harness assertions verified across plain and MCP Apps clients without regressions.",
+        240,
+    )
+
+    step_receipt_dense = {
+        "structuredContent": {
+            "value": {
+                "id": "agy-inline-cards",
+                "title": "Inline check cards and finished-step receipts in Antigravity",
+                "type": "implement",
+                "status": "done",
+                "started_at": "2026-12-05T23:38:00Z",
+                "completed_at": "2026-12-05T23:56:15Z",
+                "progress_count": 6,
+                "checks_count": 7,
+                "artifacts_count": 3,
+            },
+            "source": {"workspace_root": "D:\\Code\\agents\\magistr", "revision": "rev-102"},
+        },
+        "_meta": {
+            "magistr/stepReceipt": {
+                "schema": 1,
+                "captured_at": "2026-12-05T23:56:15Z",
+                "step": {
+                    "id": "agy-inline-cards",
+                    "title": "Inline check cards and finished-step receipts in Antigravity",
+                    "type": "implement",
+                    "status": "done",
+                    "started_at": "2026-12-05T23:38:00Z",
+                    "completed_at": "2026-12-05T23:56:15Z",
+                },
+                "totals": {
+                    "checks": 7,
+                    "passed": 6,
+                    "failed": 1,
+                    "required_failed": 0,
+                    "progress": 6,
+                    "artifacts": 3,
+                },
+                "checks": [
+                    {
+                        "name": "optional doc links",
+                        "type": "review",
+                        "passed": False,
+                        "required": False,
+                        "verified": True,
+                        "command": "python scripts/check-doc-links.py --strict --all-crates",
+                        "exit_code": 1,
+                        "timestamp": "2026-12-05T23:55:42Z",
+                        "check_result_id": "cr-fail-01",
+                        "execution": {"kind": "exited", "code": 1},
+                        "reused": False,
+                        "duration_ms": 420,
+                        "details": fail_chk_details,
+                        "details_omitted_chars": fail_chk_omitted,
+                        "results": None,
+                    },
+                    {
+                        "name": "workspace-source",
+                        "type": "lint",
+                        "passed": True,
+                        "required": True,
+                        "verified": True,
+                        "command": "./scripts/workspace-source-check.sh",
+                        "exit_code": None,
+                        "timestamp": "2026-12-05T23:55:30Z",
+                        "check_result_id": "cr-reused-02",
+                        "execution": {"kind": "reused", "check_result_id": "cr-prev-01"},
+                        "reused": True,
+                        "duration_ms": 85,
+                        "details": reused_chk_details,
+                        "details_omitted_chars": reused_chk_omitted,
+                        "results": None,
+                    },
+                    {
+                        "name": "magistr-workflow tests",
+                        "type": "test",
+                        "passed": True,
+                        "required": True,
+                        "verified": True,
+                        "command": "cargo nextest run -p magistr-workflow",
+                        "exit_code": 0,
+                        "timestamp": "2026-12-05T23:55:12Z",
+                        "check_result_id": "cr-pass-03",
+                        "execution": {"kind": "exited", "code": 0},
+                        "reused": False,
+                        "duration_ms": 1420,
+                        "details": pass_test_details,
+                        "details_omitted_chars": pass_test_omitted,
+                        "results": None,
+                    },
+                    {
+                        "name": "cargo fmt check",
+                        "type": "lint",
+                        "passed": True,
+                        "required": True,
+                        "verified": True,
+                        "command": "cargo fmt --check --all",
+                        "exit_code": 0,
+                        "timestamp": "2026-12-05T23:55:20Z",
+                        "check_result_id": "cr-pass-04",
+                        "execution": {"kind": "exited", "code": 0},
+                        "reused": False,
+                        "duration_ms": 310,
+                        "details": pass_fmt_details,
+                        "details_omitted_chars": pass_fmt_omitted,
+                        "results": None,
+                    },
+                    {
+                        "name": "magistr-workflow clippy",
+                        "type": "lint",
+                        "passed": True,
+                        "required": True,
+                        "verified": True,
+                        "command": fail_command,
+                        "exit_code": 0,
+                        "timestamp": "2026-12-05T23:55:36Z",
+                        "check_result_id": "cr-pass-05",
+                        "execution": {"kind": "exited", "code": 0},
+                        "reused": False,
+                        "duration_ms": 2110,
+                        "details": pass_clippy_details,
+                        "details_omitted_chars": pass_clippy_omitted,
+                        "results": None,
+                    },
+                    {
+                        "name": "playwright inline views",
+                        "type": "test",
+                        "passed": True,
+                        "required": True,
+                        "verified": True,
+                        "command": "python scripts/mcp-app-views-check.py --suite inline-cards",
+                        "exit_code": 0,
+                        "timestamp": "2026-12-05T23:55:55Z",
+                        "check_result_id": "cr-pass-06",
+                        "execution": {"kind": "exited", "code": 0},
+                        "reused": False,
+                        "duration_ms": 1850,
+                        "details": pass_pw_details,
+                        "details_omitted_chars": pass_pw_omitted,
+                        "results": None,
+                    },
+                ],
+                "omitted_checks": 1,
+                "progress": [
+                    {
+                        "id": 1,
+                        "type": "code",
+                        "description": prog_1_desc,
+                        "description_omitted_chars": prog_1_desc_omit,
+                        "result": prog_1_res,
+                        "result_omitted_chars": prog_1_res_omit,
+                        "files_touched": ["crates/magistr-workflow/src/mcp/views/check-card.html"],
+                        "omitted_files": 0,
+                        "timestamp": "2026-12-05T23:42:00Z",
+                        "note": None,
+                    },
+                    {
+                        "id": 2,
+                        "type": "code",
+                        "description": prog_2_desc,
+                        "description_omitted_chars": prog_2_desc_omit,
+                        "result": prog_2_res,
+                        "result_omitted_chars": prog_2_res_omit,
+                        "files_touched": ["crates/magistr-workflow/src/mcp/views/step-receipt.html"],
+                        "omitted_files": 0,
+                        "timestamp": "2026-12-05T23:46:00Z",
+                        "note": None,
+                    },
+                    {
+                        "id": 3,
+                        "type": "test",
+                        "description": prog_3_desc,
+                        "description_omitted_chars": prog_3_desc_omit,
+                        "result": prog_3_res,
+                        "result_omitted_chars": prog_3_res_omit,
+                        "files_touched": [
+                            "crates/magistr-workflow/src/mcp/app_views.rs",
+                            "scripts/mcp-app-views-check.py",
+                        ],
+                        "omitted_files": 0,
+                        "timestamp": "2026-12-05T23:50:00Z",
+                        "note": None,
+                    },
+                    {
+                        "id": 4,
+                        "type": "review",
+                        "description": "Verified light and dark host tokens, keyboard focus, and zero sandbox escapes.",
+                        "description_omitted_chars": 0,
+                        "result": "Zero overflows or clipping",
+                        "result_omitted_chars": 0,
+                        "files_touched": [
+                            "crates/magistr-workflow/src/mcp/views/check-card.html",
+                            "crates/magistr-workflow/src/mcp/views/step-receipt.html",
+                        ],
+                        "omitted_files": 0,
+                        "timestamp": "2026-12-05T23:53:00Z",
+                        "note": None,
+                    },
+                    {
+                        "id": 5,
+                        "type": "code",
+                        "description": "Added fallback handling when receipt metadata is omitted.",
+                        "description_omitted_chars": 0,
+                        "result": "Fallback verified",
+                        "result_omitted_chars": 0,
+                        "files_touched": ["crates/magistr-workflow/src/mcp/views/step-receipt.html"],
+                        "omitted_files": 0,
+                        "timestamp": "2026-12-05T23:55:00Z",
+                        "note": None,
+                    },
+                ],
+                "omitted_progress": 1,
+                "artifacts": [
+                    {
+                        "type": "file",
+                        "ref": "crates/magistr-workflow/src/mcp/views/check-card.html",
+                        "description": "Inline check result MCP App view",
+                        "description_omitted_chars": 0,
+                    },
+                    {
+                        "type": "file",
+                        "ref": "crates/magistr-workflow/src/mcp/views/step-receipt.html",
+                        "description": "Inline step completion receipt MCP App view",
+                        "description_omitted_chars": 0,
+                    },
+                    {
+                        "type": "file",
+                        "ref": "crates/magistr-workflow/src/mcp/app_views.rs",
+                        "description": "MCP Apps capability gating and step receipt snapshot builder",
+                        "description_omitted_chars": 0,
+                    },
+                ],
+                "omitted_artifacts": 0,
+            }
+        },
+    }
+
+    step_receipt_fallback = {
+        "structuredContent": {
+            "value": {
+                "id": "agy-inline-fallback",
+                "title": "Verify plain StepOutput fallback rendering",
+                "type": "test",
+                "status": "done",
+                "started_at": "2026-12-05T23:50:00Z",
+                "completed_at": "2026-12-05T23:52:00Z",
+                "progress_count": 2,
+                "checks_count": 3,
+                "artifacts_count": 1,
+            }
+        }
+    }
+
+    return {
+        "check_pass": check_pass,
+        "check_reused": check_reused,
+        "check_fail": check_fail,
+        "check_fail_worst": check_fail_worst,
+        "check_stale": check_stale,
+        "step_receipt_dense": step_receipt_dense,
+        "step_receipt_fallback": step_receipt_fallback,
+        "fail_command": fail_command,
+        "long_fail_details": long_fail_details,
+    }
+
+
+def open_inline_view_page(context, view_html: str, handle_route, page_errors: list[str]):
+    host_html = build_host_html(view_html, {})
+    page = context.new_page()
+    page.set_viewport_size({"width": 680, "height": MAX_INLINE_HEIGHT})
+    page.route("**/*", handle_route)
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.set_content(host_html)
+    page.wait_for_function(
+        "() => window.__harness && window.__harness.initializedSent && window.__harness.initializedAck"
+    )
+    init_msg = page.evaluate("() => window.__harness.messages.find((m) => m.method === 'ui/initialize')")
+    assert init_msg is not None and init_msg["id"] == 1
+    assert init_msg["params"]["protocolVersion"] == "2026-01-26"
+    page.evaluate("() => window.__sendToView({ jsonrpc: '2.0', id: 9001, method: 'ping', params: {} })")
+    page.wait_for_function("() => window.__harness.pingReplies.some((r) => r.id === 9001)")
+    ping_reply = page.evaluate("() => window.__harness.pingReplies.find((r) => r.id === 9001)")
+    assert ping_reply == {"jsonrpc": "2.0", "id": 9001, "result": {}}
+    frame = next(f for f in page.frames if f != page.main_frame)
+    return page, frame
+
+
+def assert_inline_sandbox_clean(page, frame) -> None:
+    tool_calls = page.evaluate("() => window.__harness.toolCalls.length")
+    assert tool_calls == 0, f"Immutable inline view must make 0 tools/call requests, got {tool_calls}"
+    frame_violations = frame.evaluate("() => window.__sandboxViolations || []")
+    assert not frame_violations, f"Runtime sandbox violations detected: {frame_violations}"
+    frame_storage = frame.evaluate(
+        """() => {
+          let ls = 0, ss = 0, ck = "";
+          try { ls = window.localStorage.length; } catch (_) {}
+          try { ss = window.sessionStorage.length; } catch (_) {}
+          try { ck = document.cookie; } catch (_) {}
+          return { ls, ss, ck };
+        }"""
+    )
+    assert frame_storage == {"ls": 0, "ss": 0, "ck": ""}, frame_storage
+
+
+def assert_size_changed_valid(page) -> None:
+    page.wait_for_function("() => window.__harness.sizeChanged.length >= 1")
+    events = page.evaluate("() => window.__harness.sizeChanged")
+    assert events, "Expected at least one ui/notifications/size-changed message"
+    for evt in events:
+        p = evt.get("params") or {}
+        assert isinstance(p.get("width"), (int, float)) and p["width"] > 0, evt
+        assert isinstance(p.get("height"), (int, float)) and 0 < p["height"] <= MAX_INLINE_HEIGHT, evt
+
+
+def set_theme_and_settle(page, frame, theme: str) -> None:
+    vars_map = DARK_HOST_VARS if theme == "dark" else LIGHT_HOST_VARS
+    page.evaluate(
+        "([t, vars]) => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { theme: t, styles: { variables: vars } } })",
+        [theme, vars_map],
+    )
+    frame.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
+def capture_inline_themes(
+    page,
+    frame,
+    label: str,
+    light_name: str,
+    dark_name: str,
+    capture_dir: Path | None,
+    viewports: dict[str, dict[str, int]],
+    images: dict[str, str],
+) -> None:
+    for filename, theme in ((light_name, "light"), (dark_name, "dark")):
+        page.set_viewport_size({"width": 680, "height": MAX_INLINE_HEIGHT})
+        set_theme_and_settle(page, frame, theme)
+        m680 = assert_inline_card_bounds(frame, 680, f"{label} ({theme} 680px)")
+        cap_h = max(360, min(MAX_INLINE_HEIGHT, m680["contentHeight"]))
+        page.set_viewport_size({"width": 680, "height": cap_h})
+        frame.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert_inline_card_bounds(frame, 680, f"{label} ({theme} capture {cap_h}px)")
+        if capture_dir is not None:
+            out_path = capture_dir / filename
+            page.screenshot(path=str(out_path), full_page=False)
+            png_bytes = out_path.read_bytes()
+            png_w, png_h = png_dimensions(png_bytes)
+            assert png_w == 680 and png_h <= MAX_INLINE_HEIGHT, (png_w, png_h)
+            viewports[filename] = {"width": png_w, "height": png_h}
+            images[filename] = sha256_bytes(png_bytes)
+        else:
+            viewports[filename] = {"width": 680, "height": cap_h}
+
+    page.set_viewport_size({"width": 360, "height": MAX_INLINE_HEIGHT})
+    set_theme_and_settle(page, frame, "light")
+    assert_inline_card_bounds(frame, 360, f"{label} (narrow 360px)")
+    page.set_viewport_size({"width": 680, "height": MAX_INLINE_HEIGHT})
+    frame.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
+def run_inline_cards_checks(capture_dir: Path | None, write_receipt: bool = True) -> dict:
+    check_bytes = CHECK_CARD_HTML_PATH.read_bytes()
+    check_html = check_bytes.decode("utf-8")
+    receipt_bytes = STEP_RECEIPT_HTML_PATH.read_bytes()
+    receipt_html = receipt_bytes.decode("utf-8")
+
+    verify_static_sandbox(check_html, check_bytes, label="check-card.html", forbid_tools_call=True)
+    verify_static_sandbox(receipt_html, receipt_bytes, label="step-receipt.html", forbid_tools_call=True)
+
+    fixtures = build_inline_fixtures()
+    network_requests: list[str] = []
+    page_errors: list[str] = []
+    checks: dict[str, bool] = {
+        "static_sandbox": True,
+        "zero_network_and_storage": False,
+        "zero_tools_call": False,
+        "check_card_handshake_and_size": False,
+        "check_card_pass_and_reused": False,
+        "check_card_fail_truncation_and_bounds": False,
+        "check_card_snapshot_invariance": False,
+        "check_card_stale_and_error_states": False,
+        "step_receipt_handshake_and_size": False,
+        "step_receipt_dense_and_omissions": False,
+        "step_receipt_fallback_and_error": False,
+        "theme_switching": False,
+    }
+    viewports: dict[str, dict[str, int]] = {}
+    images: dict[str, str] = {}
     if capture_dir is not None:
+        capture_dir.mkdir(parents=True, exist_ok=True)
+
+    with sync_playwright() as p:
+        browser, renderer = launch_browser(p)
+        renderer_version = browser.version
+        context = browser.new_context(viewport={"width": 680, "height": MAX_INLINE_HEIGHT})
+        context.add_init_script(RUNTIME_SANDBOX_SPY)
+
+        def handle_route(route):
+            url = route.request.url
+            if re.match(r"^(https?|wss?)://", url, re.IGNORECASE):
+                network_requests.append(url)
+                route.abort()
+                return
+            route.continue_()
+
+        # ── 1. check-card.html ──
+        p_check, f_check = open_inline_view_page(context, check_html, handle_route, page_errors)
+        assert_size_changed_valid(p_check)
+        checks["check_card_handshake_and_size"] = True
+
+        # tool-input busy state
+        p_check.evaluate(
+            "() => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: {} } })"
+        )
+        assert f_check.locator("#loading-dot").is_visible()
+        assert "Running check..." in f_check.locator("#check-card").inner_text()
+
+        # Passing verified check + duplicate header stripping
+        p_check.evaluate(
+            "(payload) => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: payload } })",
+            fixtures["check_pass"],
+        )
+        f_check.locator("#loading-dot").wait_for(state="hidden")
+        pass_text = f_check.locator("#check-card").inner_text()
+        for expected in (
+            "magistr-workflow tests",
+            "Test",
+            "Pass",
+            "Exit 0",
+            "1.4s",
+            "Verified run",
+            "Required",
+            "agy-inline-cards",
+            "Snapshot · Recorded 2026-12-05 23:55:12 UTC",
+            "$ cargo nextest run -p magistr-workflow",
+            "48 total",
+            "48 passed",
+        ):
+            assert expected in pass_text, f"Missing {expected!r} in passing check card: {pass_text}"
+        out_body_pass = f_check.locator("#output-body").inner_text()
+        assert "[exit 0; queue 11ms" not in out_body_pass, f"Duplicate exit metadata not stripped: {out_body_pass}"
+        assert not out_body_pass.lstrip().startswith("$ cargo nextest"), f"Duplicate cmd not stripped: {out_body_pass}"
+        assert "Summary [" in out_body_pass
+        assert not f_check.locator("#reused-pill").is_visible()
+        assert not f_check.locator("#stale-pill").is_visible()
+        assert_size_changed_valid(p_check)
+
+        capture_inline_themes(
+            p_check,
+            f_check,
+            "check-pass",
+            "check-pass-light.png",
+            "check-pass-dark.png",
+            capture_dir,
+            viewports,
+            images,
+        )
+
+        # Snapshot invariance: timestamp stays fixed after theme change & idle wait
+        ts_before = f_check.locator("#snapshot-label").inner_text()
+        p_check.wait_for_timeout(50)
+        set_theme_and_settle(p_check, f_check, "dark")
+        dark_bg = f_check.evaluate("() => getComputedStyle(document.body).backgroundColor")
+        assert dark_bg == "rgb(19, 20, 25)", dark_bg
+        set_theme_and_settle(p_check, f_check, "light")
+        light_bg = f_check.evaluate("() => getComputedStyle(document.body).backgroundColor")
+        assert light_bg == "rgb(252, 250, 245)", light_bg
+        assert f_check.locator("#snapshot-label").inner_text() == ts_before
+        checks["check_card_snapshot_invariance"] = True
+        checks["theme_switching"] = True
+
+        # Reused check sub-check
+        p_check.evaluate(
+            "(payload) => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: payload } })",
+            fixtures["check_reused"],
+        )
+        reused_text = f_check.locator("#check-card").inner_text()
+        assert "Reused earlier evidence" in reused_text, reused_text
+        assert "Reused" in reused_text, reused_text
+        assert "cr-prev-01" in reused_text, reused_text
+        p_check.set_viewport_size({"width": 680, "height": MAX_INLINE_HEIGHT})
+        f_check.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert_inline_card_bounds(f_check, 680, "check-reused 680px")
+        p_check.set_viewport_size({"width": 360, "height": MAX_INLINE_HEIGHT})
+        f_check.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert_inline_card_bounds(f_check, 360, "check-reused 360px")
+        p_check.set_viewport_size({"width": 680, "height": MAX_INLINE_HEIGHT})
+        f_check.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        checks["check_card_pass_and_reused"] = True
+
+        # Failing check with long multi-line output + test failures omission
+        p_check.evaluate(
+            "(payload) => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: payload } })",
+            fixtures["check_fail"],
+        )
+        fail_text = f_check.locator("#check-card").inner_text()
+        for expected in (
+            "magistr-workflow clippy",
+            "Fail",
+            "Exit 101",
+            "2.9s",
+            "6 failed",
+            "+3 more failing tests omitted",
+        ):
+            assert expected in fail_text, f"Missing {expected!r} in failing check card: {fail_text}"
+        assert f_check.locator("#failures-list .failure-item").count() == 3
+        banner_text = f_check.locator("#truncation-banner").inner_text()
+        raw_lines = fixtures["long_fail_details"].splitlines()
+        assert raw_lines[0].strip() == f"$ {fixtures['fail_command']}"
+        assert raw_lines[1].startswith("[exit ")
+        stripped_lines = raw_lines[2:]
+        full_stripped = "\n".join(stripped_lines)
+        kept_tail = "\n".join(stripped_lines[-9:])
+        assert len(kept_tail) <= 900, f"Expected 9-line tail <= 900 chars, got {len(kept_tail)}"
+        expected_omitted_lines = len(stripped_lines) - 9
+        expected_omitted_chars = len(full_stripped) - len(kept_tail)
+        expected_banner = (
+            f"Output shortened · {expected_omitted_lines} earlier lines omitted "
+            f"({expected_omitted_chars:,} characters)"
+        )
+        assert expected_banner in banner_text, f"Expected {expected_banner!r}, got {banner_text!r}"
+        output_metrics = f_check.evaluate(
+            """() => {
+              const pre = document.getElementById('output-body');
+              const st = getComputedStyle(pre);
+              return {
+                scrollTop: pre.scrollTop,
+                scrollHeight: Math.ceil(pre.scrollHeight),
+                clientHeight: Math.ceil(pre.clientHeight),
+                maxHeight: st.maxHeight,
+                overflowY: st.overflowY
+              };
+            }"""
+        )
+        assert output_metrics["scrollTop"] == 0, output_metrics
+        assert output_metrics["scrollHeight"] <= output_metrics["clientHeight"], output_metrics
+        assert output_metrics["maxHeight"] == "none", output_metrics
+        assert output_metrics["overflowY"] in ("visible", "auto"), output_metrics
+        fail_out = f_check.locator("#output-body").inner_text()
+        assert "could not compile `magistr-workflow`" in fail_out, fail_out
+        assert "step-01" not in fail_out, "Expected head lines to be omitted in failing tail output"
+        assert not f_check.locator("#reused-pill").is_visible()
+        assert not f_check.locator("#stale-pill").is_visible()
+        assert_size_changed_valid(p_check)
+
+        capture_inline_themes(
+            p_check,
+            f_check,
+            "check-fail",
+            "check-fail-light.png",
+            "check-fail-dark.png",
+            capture_dir,
+            viewports,
+            images,
+        )
+
+        # Worst-case 9 wrapped output lines + 5 long Rust failures + long command at 680px and 360px
+        p_check.evaluate(
+            "(payload) => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: payload } })",
+            fixtures["check_fail_worst"],
+        )
+        assert "+2 more failing tests omitted" in f_check.locator("#check-card").inner_text()
+        p_check.set_viewport_size({"width": 680, "height": MAX_INLINE_HEIGHT})
+        f_check.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert_inline_card_bounds(f_check, 680, "check-fail-worst 680px")
+        p_check.set_viewport_size({"width": 360, "height": MAX_INLINE_HEIGHT})
+        f_check.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert_inline_card_bounds(f_check, 360, "check-fail-worst 360px")
+        p_check.set_viewport_size({"width": 680, "height": MAX_INLINE_HEIGHT})
+        f_check.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        checks["check_card_fail_truncation_and_bounds"] = True
+
+        # Stale check & isError check
+        p_check.evaluate(
+            "(payload) => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: payload } })",
+            fixtures["check_stale"],
+        )
+        stale_text = f_check.locator("#check-card").inner_text()
+        assert "Stale" in stale_text and "marked stale" in stale_text, stale_text
+        p_check.evaluate(
+            "() => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { isError: true, content: [{ type: 'text', text: JSON.stringify({ kind: 'operation_failed', message: 'Check command could not start.' }) }] } })"
+        )
+        err_text = f_check.locator("#check-card").inner_text()
+        assert "Error" in err_text and "Check command could not start." in err_text, err_text
+        assert "{" not in err_text and "operation_failed" not in err_text, err_text
+        checks["check_card_stale_and_error_states"] = True
+
+        assert_inline_sandbox_clean(p_check, f_check)
+        p_check.close()
+
+        # ── 2. step-receipt.html ──
+        p_rcpt, f_rcpt = open_inline_view_page(context, receipt_html, handle_route, page_errors)
+        assert_size_changed_valid(p_rcpt)
+        checks["step_receipt_handshake_and_size"] = True
+
+        p_rcpt.evaluate(
+            "() => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: { step_id: 'agy-inline-cards' } } })"
+        )
+        assert f_rcpt.locator("#loading-dot").is_visible()
+        assert "Finishing step..." in f_rcpt.locator("#receipt-card").inner_text()
+
+        # Dense finished step receipt
+        p_rcpt.evaluate(
+            "(payload) => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: payload })",
+            fixtures["step_receipt_dense"],
+        )
+        f_rcpt.locator("#loading-dot").wait_for(state="hidden")
+        dense_text = f_rcpt.locator("#receipt-card").inner_text()
+        for expected in (
+            "STEP RECEIPT",
+            "Inline check cards and finished-step receipts in Antigravity",
+            "Implement",
+            "Done",
+            "Snapshot · Completed 2026-12-05 23:56:15 UTC",
+            "Elapsed: 18m 15s",
+            "6 passed",
+            "1 failed",
+            "6 updates",
+            "3 artifacts",
+            "Reused",
+            "+3 more checks omitted (7 total at completion)",
+            "+3 more progress updates omitted (6 total at completion)",
+            "check-card.html",
+            "step-receipt.html",
+            "app_views.rs",
+        ):
+            assert expected in dense_text, f"Missing {expected!r} in step receipt: {dense_text}"
+        assert f_rcpt.locator("#checks-list .mini-row").count() == 4
+        first_check_text = f_rcpt.locator("#checks-list .mini-row").first.inner_text()
+        assert "optional doc links" in first_check_text and "Fail" in first_check_text, first_check_text
+        assert f_rcpt.locator("#progress-list .mini-row").count() == 3
+        assert f_rcpt.locator("#artifacts-list .artifact-chip").count() == 3
+        artifacts_h = f_rcpt.evaluate(
+            "() => Math.ceil(document.getElementById('artifacts-list').getBoundingClientRect().height)"
+        )
+        assert artifacts_h <= 92, f"Expected 3 compact artifact items <= 92px, got {artifacts_h}px"
+        assert_size_changed_valid(p_rcpt)
+
+        capture_inline_themes(
+            p_rcpt,
+            f_rcpt,
+            "step-receipt",
+            "step-receipt-light.png",
+            "step-receipt-dark.png",
+            capture_dir,
+            viewports,
+            images,
+        )
+        checks["step_receipt_dense_and_omissions"] = True
+
+        # Fallback without _meta["magistr/stepReceipt"] + isError
+        p_rcpt.evaluate(
+            "(payload) => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: payload })",
+            fixtures["step_receipt_fallback"],
+        )
+        fb_text = f_rcpt.locator("#receipt-card").inner_text()
+        for expected in (
+            "Verify plain StepOutput fallback rendering",
+            "3 checks recorded at completion.",
+            "2 progress updates recorded at completion.",
+            "1 artifact recorded at completion.",
+        ):
+            assert expected in fb_text, f"Missing {expected!r} in fallback receipt: {fb_text}"
+        p_rcpt.set_viewport_size({"width": 680, "height": MAX_INLINE_HEIGHT})
+        f_rcpt.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert_inline_card_bounds(f_rcpt, 680, "step-receipt-fallback 680px")
+        p_rcpt.set_viewport_size({"width": 360, "height": MAX_INLINE_HEIGHT})
+        f_rcpt.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert_inline_card_bounds(f_rcpt, 360, "step-receipt-fallback 360px")
+        p_rcpt.set_viewport_size({"width": 680, "height": MAX_INLINE_HEIGHT})
+        f_rcpt.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+        p_rcpt.evaluate(
+            "() => window.__sendToView({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { isError: true, content: [{ type: 'text', text: JSON.stringify({ kind: 'required_checks_failed' }) }] } })"
+        )
+        err_rcpt = f_rcpt.locator("#receipt-card").inner_text()
+        assert "Error" in err_rcpt and "required checks pass" in err_rcpt, err_rcpt
+        assert "required_checks_failed" not in err_rcpt and "{" not in err_rcpt, err_rcpt
+        checks["step_receipt_fallback_and_error"] = True
+
+        assert_inline_sandbox_clean(p_rcpt, f_rcpt)
+        checks["zero_tools_call"] = True
+        p_rcpt.close()
+
+        assert not network_requests, f"External network requests detected: {network_requests}"
+        assert not page_errors, f"Uncaught page errors detected: {page_errors}"
+        checks["zero_network_and_storage"] = True
+
+        browser.close()
+
+    receipt = {
+        "schema": 1,
+        "suite": "inline-cards",
+        "renderer": renderer,
+        "renderer_version": renderer_version,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "views": {
+            "check-card.html": {
+                "uri": "ui://magistr/check-card.html",
+                "html_sha256": sha256_bytes(check_bytes),
+                "html_bytes": len(check_bytes),
+            },
+            "step-receipt.html": {
+                "uri": "ui://magistr/step-receipt.html",
+                "html_sha256": sha256_bytes(receipt_bytes),
+                "html_bytes": len(receipt_bytes),
+            },
+        },
+        "viewports": viewports,
+        "images": images,
+        "checks": checks,
+        "passed": all(checks.values()),
+    }
+    if capture_dir is not None and write_receipt:
         (capture_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     return receipt
 
@@ -1169,11 +2267,67 @@ def main() -> int:
         default=None,
         help="Optional output directory for light/dark viewport screenshots and receipt.json",
     )
+    parser.add_argument(
+        "--suite",
+        choices=["overview", "inline-cards", "all"],
+        default="all",
+        help="Which MCP App view verification suite to run (default: all)",
+    )
     args = parser.parse_args()
-    receipt = run_checks(args.capture_dir)
+
+    if args.suite == "overview":
+        receipt = run_overview_checks(args.capture_dir)
+        print(
+            f"PASS: MCP App overview view verified ({receipt['renderer']} {receipt['renderer_version']}, "
+            f"{receipt['html_bytes']} bytes, {len(receipt['checks'])} checks)"
+        )
+        return 0
+
+    if args.suite == "inline-cards":
+        receipt = run_inline_cards_checks(args.capture_dir, write_receipt=True)
+        views = receipt["views"]
+        print(
+            f"PASS: MCP App inline cards verified ({receipt['renderer']} {receipt['renderer_version']}, "
+            f"check-card.html {views['check-card.html']['html_bytes']} bytes, "
+            f"step-receipt.html {views['step-receipt.html']['html_bytes']} bytes, "
+            f"{len(receipt['checks'])} checks)"
+        )
+        return 0
+
+    overview_receipt = run_overview_checks(args.capture_dir, write_receipt=False)
+    inline_receipt = run_inline_cards_checks(args.capture_dir, write_receipt=False)
+    if args.capture_dir is not None:
+        combined = {
+            "schema": 1,
+            "suite": "all",
+            "renderer": inline_receipt["renderer"],
+            "renderer_version": inline_receipt["renderer_version"],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "overview": {
+                "html_sha256": overview_receipt["html_sha256"],
+                "html_bytes": overview_receipt["html_bytes"],
+                "checks": overview_receipt["checks"],
+            },
+            "inline_cards": {
+                "views": inline_receipt["views"],
+                "checks": inline_receipt["checks"],
+            },
+            "viewports": {**overview_receipt["viewports"], **inline_receipt["viewports"]},
+            "images": {**overview_receipt["images"], **inline_receipt["images"]},
+            "checks": {
+                **{f"overview.{k}": v for k, v in overview_receipt["checks"].items()},
+                **{f"inline_cards.{k}": v for k, v in inline_receipt["checks"].items()},
+            },
+            "passed": overview_receipt["passed"] and inline_receipt["passed"],
+        }
+        (args.capture_dir / "receipt.json").write_text(json.dumps(combined, indent=2) + "\n", encoding="utf-8")
+    total_checks = len(overview_receipt["checks"]) + len(inline_receipt["checks"])
     print(
-        f"PASS: MCP App overview view verified ({receipt['renderer']} {receipt['renderer_version']}, "
-        f"{receipt['html_bytes']} bytes, {len(receipt['checks'])} checks)"
+        f"PASS: MCP App overview and inline cards verified ({inline_receipt['renderer']} {inline_receipt['renderer_version']}, "
+        f"overview {overview_receipt['html_bytes']} bytes, "
+        f"check-card {inline_receipt['views']['check-card.html']['html_bytes']} bytes, "
+        f"step-receipt {inline_receipt['views']['step-receipt.html']['html_bytes']} bytes, "
+        f"{total_checks} checks)"
     )
     return 0
 

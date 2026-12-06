@@ -178,11 +178,17 @@ impl Service {
             Owner::Workflow => &self.workflow,
             Owner::Workspace => &self.workspace,
         };
+        let mut forwarded_meta = context.meta.clone();
+        if forwarded_meta.client_capabilities().is_none()
+            && let Some(caps) = context.client_capabilities()
+        {
+            forwarded_meta.set_client_capabilities(caps);
+        }
         client::call(
             peer,
             &operation.native_name,
             args,
-            context.meta.clone(),
+            forwarded_meta,
             context.ct.clone(),
         )
         .await

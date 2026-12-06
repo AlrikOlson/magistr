@@ -1,8 +1,10 @@
 use magistr_workflow_contracts::Observed;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use crate::run::domain::{
     artifact::Artifact,
+    check_result::CheckResult,
     goal::VerificationMode,
     progress::{Progress, ProgressType},
     step::{Step, StepType},
@@ -144,6 +146,27 @@ impl RunUseCases {
         artifacts: Vec<Artifact>,
     ) -> Result<Observed<Step>, RunError> {
         self.lock()?.complete_step(step_id, artifacts)
+    }
+
+    pub fn step_check_results(
+        &self,
+        step: &Step,
+    ) -> Result<BTreeMap<String, CheckResult>, RunError> {
+        let ledger = self.lock()?.check_results().clone();
+        let mut results = BTreeMap::new();
+        for id in step
+            .checks
+            .iter()
+            .filter_map(|check| check.check_result_id.as_deref())
+        {
+            if results.contains_key(id) {
+                continue;
+            }
+            if let Some(record) = ledger.get(id)? {
+                results.insert(id.to_owned(), record);
+            }
+        }
+        Ok(results)
     }
 
     pub fn block_step(&self, step_id: &str, reason: String) -> Result<Observed<Step>, RunError> {

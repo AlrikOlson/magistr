@@ -1,0 +1,848 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Magistr Step Receipt</title>
+<style>
+:root{
+  color-scheme:light;
+  --color-background-primary:#fcfaf5;--color-background-secondary:#f1eee6;--color-background-tertiary:#e7e3d9;
+  --color-text-primary:#29272e;--color-text-secondary:#534d5d;--color-text-tertiary:#655f70;
+  --color-text-success:#1d5c40;--color-text-danger:#9e2241;--color-text-warning:#744f08;
+  --color-border-primary:#c9c2b6;--color-border-secondary:#ded8cc;--color-ring-primary:#58409b;
+  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+[data-theme="dark"]{
+  color-scheme:dark;
+  --color-background-primary:#131419;--color-background-secondary:#1c1e26;--color-background-tertiary:#292c38;
+  --color-text-primary:#f5f3ee;--color-text-secondary:#c1c3cf;--color-text-tertiary:#9ea1b2;
+  --color-text-success:#9fe0bc;--color-text-danger:#ffb4c2;--color-text-warning:#f0ce8b;
+  --color-border-primary:#45495c;--color-border-secondary:#2e3240;--color-ring-primary:#c4b7ff;
+}
+@media(prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --color-background-primary:#131419;--color-background-secondary:#1c1e26;--color-background-tertiary:#292c38;
+    --color-text-primary:#f5f3ee;--color-text-secondary:#c1c3cf;--color-text-tertiary:#9ea1b2;
+    --color-text-success:#9fe0bc;--color-text-danger:#ffb4c2;--color-text-warning:#f0ce8b;
+    --color-border-primary:#45495c;--color-border-secondary:#2e3240;--color-ring-primary:#c4b7ff;
+  }
+}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;padding:0;background:var(--color-background-primary);color:var(--color-text-primary);font-family:var(--font-sans);font-size:12.5px;line-height:1.35;-webkit-font-smoothing:antialiased}
+:focus-visible{outline:2px solid var(--color-ring-primary);outline-offset:2px}
+.app-shell{max-width:760px;margin:0 auto;padding:5px 8px}
+.card{background:var(--color-background-secondary);border:1px solid var(--color-border-secondary);border-left:3px solid var(--color-text-success);border-radius:10px;padding:9px 11px;display:flex;flex-direction:column;gap:5px;min-width:0}
+.card-idle{border-left-color:var(--color-border-primary)}
+.card-error{border-left-color:var(--color-text-danger)}
+.card-warn{border-left-color:var(--color-text-warning)}
+.card-header{display:flex;flex-direction:column;gap:3px;min-width:0}
+.head-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;min-width:0}
+.eyebrow-row{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.eyebrow{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-tertiary)}
+.step-id-tag{font-family:var(--font-mono);font-size:10.5px;color:var(--color-text-tertiary);background:var(--color-background-primary);border:1px solid var(--color-border-secondary);border-radius:5px;padding:1px 5px;overflow-wrap:anywhere}
+.loading-dot{width:7px;height:7px;border-radius:50%;background:var(--color-ring-primary);display:inline-block;animation:pulse 1.1s ease-in-out infinite}
+.loading-dot[hidden]{display:none}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.badges{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;max-width:100%;flex-shrink:0}
+.step-title{margin:0;font-size:13.5px;font-weight:700;line-height:1.24;color:var(--color-text-primary);overflow-wrap:anywhere}
+.pill{display:inline-flex;align-items:center;gap:4px;padding:1.5px 7px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.25;border:1px solid var(--color-border-secondary);background:var(--color-background-tertiary);color:var(--color-text-secondary);max-width:100%;overflow-wrap:anywhere}
+.pill-compact{padding:1px 6px;font-size:10.5px}
+.pill-pass{color:var(--color-text-success);border-color:color-mix(in srgb,var(--color-text-success) 38%,transparent);background:color-mix(in srgb,var(--color-text-success) 13%,var(--color-background-secondary))}
+.pill-fail{color:var(--color-text-danger);border-color:color-mix(in srgb,var(--color-text-danger) 42%,transparent);background:color-mix(in srgb,var(--color-text-danger) 14%,var(--color-background-secondary))}
+.pill-warn{color:var(--color-text-warning);border-color:color-mix(in srgb,var(--color-text-warning) 40%,transparent);background:color-mix(in srgb,var(--color-text-warning) 14%,var(--color-background-secondary))}
+.pill-reused{color:var(--color-ring-primary);border-color:color-mix(in srgb,var(--color-ring-primary) 42%,transparent);background:color-mix(in srgb,var(--color-ring-primary) 12%,var(--color-background-secondary))}
+.snapshot-bar{display:flex;flex-direction:column;gap:3px;padding-top:4px;border-top:1px solid var(--color-border-secondary);min-width:0}
+.snapshot-line{display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px;font-size:11px;color:var(--color-text-secondary);min-width:0}
+.snapshot-label{font-weight:600;overflow-wrap:anywhere}
+.elapsed-label{color:var(--color-text-tertiary);overflow-wrap:anywhere}
+.totals-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}
+.banner{padding:6px 9px;border-radius:7px;font-size:11.5px;line-height:1.35;overflow-wrap:anywhere;border:1px solid color-mix(in srgb,var(--color-text-danger) 48%,var(--color-border-primary));background:color-mix(in srgb,var(--color-text-danger) 11%,var(--color-background-secondary));color:var(--color-text-primary)}
+.banner[hidden]{display:none}
+.section-block{display:flex;flex-direction:column;gap:3px;padding-top:4px;border-top:1px solid var(--color-border-secondary);min-width:0}
+.section-block[hidden]{display:none}
+.section-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;min-width:0}
+.section-label{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-tertiary)}
+.section-summary{font-size:11px;font-weight:600;color:var(--color-text-secondary)}
+.row-list{display:flex;flex-direction:column;gap:3px;min-width:0}
+.mini-row{background:var(--color-background-primary);border:1px solid var(--color-border-secondary);border-radius:6px;padding:4px 8px;display:flex;flex-direction:column;gap:1.5px;min-width:0}
+.mini-row-head{display:flex;align-items:flex-start;justify-content:space-between;gap:4px 6px;min-width:0}
+.row-title-wrap{display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 6px;min-width:0;flex:1 1 0}
+.row-name{font-size:11.5px;font-weight:600;color:var(--color-text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.row-meta{font-size:10.5px;color:var(--color-text-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-basis:100%;max-width:100%}
+.row-preview{margin:0;font-family:var(--font-mono);font-size:10.5px;line-height:1.25;color:var(--color-text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:5px;min-width:0}
+.prog-left{display:flex;align-items:flex-start;gap:5px;min-width:0;flex:1 1 0}
+.prog-left .pill{flex-shrink:0}
+.prog-files{font-size:10.5px;color:var(--color-text-tertiary);white-space:nowrap;flex-shrink:0}
+.prog-desc{margin:0;font-size:11.5px;font-weight:500;line-height:1.26;color:var(--color-text-primary);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;min-width:0;flex:1 1 0}
+.prog-result{margin:0;font-size:10.5px;line-height:1.24;color:var(--color-text-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.omitted-banner{font-size:10.5px;font-weight:600;color:var(--color-text-tertiary);padding:0 3px;overflow-wrap:anywhere}
+.omitted-banner[hidden]{display:none}
+.artifacts-list{display:flex;flex-wrap:wrap;gap:3px 4px;min-width:0}
+.artifact-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:6px;background:var(--color-background-primary);border:1px solid var(--color-border-secondary);font-size:10.5px;line-height:1.25;max-width:100%;min-width:0}
+.art-type{font-weight:700;color:var(--color-text-secondary);white-space:nowrap;flex-shrink:0}
+.art-ref{font-family:var(--font-mono);font-size:10.5px;color:var(--color-text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.fallback-note{margin:0;font-size:11.5px;color:var(--color-text-secondary);overflow-wrap:anywhere}
+.empty-note{margin:0;font-size:12px;color:var(--color-text-tertiary);overflow-wrap:anywhere}
+.empty-note[hidden]{display:none}
+@media(min-width:540px){
+  .app-shell{padding:8px 10px}
+  .card{padding:11px 14px;gap:6px}
+  .step-title{font-size:14.5px;line-height:1.26}
+  .snapshot-line{font-size:11.5px}
+  .section-block{padding-top:5px;gap:3px}
+  .row-list{gap:3.5px}
+  .mini-row{padding:5px 9px;gap:2px}
+  .row-title-wrap{flex-wrap:nowrap;align-items:baseline}
+  .row-name{font-size:12px;flex:0 1 auto;min-width:0}
+  .row-meta{font-size:11px;flex-basis:auto;flex:0 1 auto;min-width:0}
+  .row-preview{font-size:11px;line-height:1.28}
+  .prog-desc{font-size:11.5px;line-height:1.28}
+  .prog-result{font-size:11px}
+  .artifact-chip{padding:2.5px 7px;font-size:11px}
+  .art-ref{font-size:11px}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <article id="receipt-card" class="card card-idle" aria-live="polite">
+    <header class="card-header">
+      <div class="head-top">
+        <div class="eyebrow-row">
+          <span class="eyebrow">Step receipt</span>
+          <span id="step-id-tag" class="step-id-tag" hidden></span>
+          <span id="loading-dot" class="loading-dot" hidden aria-hidden="true"></span>
+          <span id="live-state" class="eyebrow" hidden>Finishing step...</span>
+        </div>
+        <div class="badges">
+          <span id="type-pill" class="pill" hidden></span>
+          <span id="status-pill" class="pill">Waiting</span>
+        </div>
+      </div>
+      <h1 id="step-title" class="step-title">Step receipt</h1>
+    </header>
+    <div id="snapshot-bar" class="snapshot-bar" hidden>
+      <div class="snapshot-line">
+        <span id="snapshot-label" class="snapshot-label"></span>
+        <span id="elapsed-label" class="elapsed-label" hidden></span>
+      </div>
+      <div id="totals-row" class="totals-row"></div>
+    </div>
+    <div id="error-banner" class="banner" role="status" hidden></div>
+    <section id="checks-section" class="section-block" aria-labelledby="checks-heading" hidden>
+      <div class="section-head">
+        <span id="checks-heading" class="section-label">Checks</span>
+        <span id="checks-summary" class="section-summary"></span>
+      </div>
+      <div id="checks-list" class="row-list"></div>
+      <div id="checks-omitted" class="omitted-banner" hidden></div>
+    </section>
+    <section id="progress-section" class="section-block" aria-labelledby="progress-heading" hidden>
+      <div class="section-head">
+        <span id="progress-heading" class="section-label">Progress</span>
+        <span id="progress-summary" class="section-summary"></span>
+      </div>
+      <div id="progress-list" class="row-list"></div>
+      <div id="progress-omitted" class="omitted-banner" hidden></div>
+    </section>
+    <section id="artifacts-section" class="section-block" aria-labelledby="artifacts-heading" hidden>
+      <div class="section-head">
+        <span id="artifacts-heading" class="section-label">Artifacts</span>
+        <span id="artifacts-summary" class="section-summary"></span>
+      </div>
+      <div id="artifacts-list" class="artifacts-list"></div>
+      <div id="artifacts-omitted" class="omitted-banner" hidden></div>
+    </section>
+    <p id="empty-note" class="empty-note">Waiting for step completion details.</p>
+  </article>
+</div>
+<script>
+(function () {
+  "use strict";
+  const INIT_ID = 1;
+  const MAX_CHECKS_SHOWN = 4;
+  const MAX_PROGRESS_SHOWN = 3;
+  const MAX_ARTIFACTS_SHOWN = 3;
+  const MAX_CARD_HEIGHT = 800;
+
+  const state = {
+    initialized: false,
+    busy: false,
+    receipt: null,
+    errorText: null,
+    appliedHostVars: new Set(),
+    lastReportedSize: { width: 0, height: 0 },
+    sizeRaf: 0
+  };
+
+  const $ = function (id) { return document.getElementById(id); };
+  const el = {
+    card: $("receipt-card"),
+    stepIdTag: $("step-id-tag"),
+    loadingDot: $("loading-dot"),
+    liveState: $("live-state"),
+    typePill: $("type-pill"),
+    statusPill: $("status-pill"),
+    stepTitle: $("step-title"),
+    snapshotBar: $("snapshot-bar"),
+    snapshotLabel: $("snapshot-label"),
+    elapsedLabel: $("elapsed-label"),
+    totalsRow: $("totals-row"),
+    errorBanner: $("error-banner"),
+    checksSection: $("checks-section"),
+    checksSummary: $("checks-summary"),
+    checksList: $("checks-list"),
+    checksOmitted: $("checks-omitted"),
+    progressSection: $("progress-section"),
+    progressSummary: $("progress-summary"),
+    progressList: $("progress-list"),
+    progressOmitted: $("progress-omitted"),
+    artifactsSection: $("artifacts-section"),
+    artifactsSummary: $("artifacts-summary"),
+    artifactsList: $("artifacts-list"),
+    artifactsOmitted: $("artifacts-omitted"),
+    emptyNote: $("empty-note")
+  };
+
+  function isObj(v) { return Boolean(v) && typeof v === "object" && !Array.isArray(v); }
+  function postToHost(p) { window.parent.postMessage(p, "*"); }
+  function clearNode(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function makeNode(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function fmtNum(n) {
+    return String(Math.max(0, Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+
+  function fmtLabel(raw, overrides) {
+    if (typeof raw !== "string" || !raw.trim()) return "";
+    const key = raw.trim().toLowerCase();
+    if (overrides && overrides[key]) return overrides[key];
+    return key.charAt(0).toUpperCase() + key.slice(1).replace(/[_-]+/g, " ");
+  }
+
+  function fmtDuration(ms) {
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
+    if (ms < 1000) return Math.round(ms) + "ms";
+    if (ms < 60000) return (ms / 1000).toFixed(1) + "s";
+    const mins = Math.floor(ms / 60000);
+    const secs = Math.round((ms % 60000) / 1000);
+    if (mins < 60) return mins + "m " + secs + "s";
+    const hrs = Math.floor(mins / 60);
+    return hrs + "h " + (mins % 60) + "m";
+  }
+
+  function fmtTimestamp(ts) {
+    if (typeof ts !== "string" || !ts.trim()) return "";
+    const raw = ts.trim();
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) {
+      const pad = function (v) { return v < 10 ? "0" + v : String(v); };
+      return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) +
+        " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes()) + ":" + pad(d.getUTCSeconds()) + " UTC";
+    }
+    return raw.length >= 19 ? raw.slice(0, 19).replace("T", " ") : raw;
+  }
+
+  function reportSizeNow() {
+    state.sizeRaf = 0;
+    const shell = document.querySelector(".app-shell");
+    const shellH = shell ? Math.ceil(shell.getBoundingClientRect().height) : 0;
+    const contentH = Math.max(shellH, Math.ceil(document.body.scrollHeight));
+    const width = Math.ceil(document.documentElement.scrollWidth);
+    const height = Math.min(MAX_CARD_HEIGHT, Math.max(1, contentH));
+    if (width === state.lastReportedSize.width && height === state.lastReportedSize.height) return;
+    state.lastReportedSize = { width: width, height: height };
+    postToHost({
+      jsonrpc: "2.0",
+      method: "ui/notifications/size-changed",
+      params: { width: width, height: height }
+    });
+  }
+
+  function scheduleSizeReport() {
+    if (state.sizeRaf) return;
+    state.sizeRaf = window.requestAnimationFrame(reportSizeNow);
+  }
+
+  function applyHostContext(ctx) {
+    if (!isObj(ctx)) return;
+    const root = document.documentElement;
+    const prevTheme = root.getAttribute("data-theme");
+    if (ctx.theme === "light" || ctx.theme === "dark") root.setAttribute("data-theme", ctx.theme);
+    const hasStyles = isObj(ctx.styles) && isObj(ctx.styles.variables);
+    if (hasStyles) {
+      const nextVars = ctx.styles.variables;
+      state.appliedHostVars.forEach(function (k) {
+        if (!(k in nextVars)) { root.style.removeProperty(k); state.appliedHostVars.delete(k); }
+      });
+      Object.keys(nextVars).forEach(function (k) {
+        const val = nextVars[k];
+        if (k.indexOf("--") === 0 && typeof val === "string" && val.trim()) {
+          root.style.setProperty(k, val);
+          state.appliedHostVars.add(k);
+        }
+      });
+    } else if (ctx.theme && ctx.theme !== prevTheme) {
+      state.appliedHostVars.forEach(function (k) { root.style.removeProperty(k); });
+      state.appliedHostVars.clear();
+    }
+    scheduleSizeReport();
+  }
+
+  function mapFailureCode(code) {
+    if (typeof code !== "string" || !code.trim()) return "";
+    const c = code.trim().toLowerCase();
+    const map = {
+      invalid_args: "The step completion request had invalid inputs.",
+      required_checks_failed: "The step cannot finish until required checks pass.",
+      operation_failed: "The step could not be completed.",
+      not_found: "The requested step was not found."
+    };
+    return map[c] || "The step could not be completed.";
+  }
+
+  function plainErrorText(raw, depth) {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (trimmed[0] === "{" || trimmed[0] === "[") {
+      if ((depth || 0) < 2) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (isObj(parsed)) return extractErrorFromObject(parsed, (depth || 0) + 1);
+        } catch (_) {}
+      }
+      return "";
+    }
+    return trimmed;
+  }
+
+  function extractErrorFromObject(obj, depth) {
+    if (!isObj(obj)) return "";
+    const d = depth || 0;
+    if (isObj(obj.failure)) {
+      const fm = plainErrorText(obj.failure.message, d);
+      if (fm) return fm;
+    }
+    const msg = plainErrorText(obj.message, d);
+    if (msg) return msg;
+    if (typeof obj.error === "string") {
+      const em = plainErrorText(obj.error, d);
+      if (em) return em;
+    } else if (isObj(obj.error) && d < 2) {
+      const nested = extractErrorFromObject(obj.error, d + 1);
+      if (nested) return nested;
+    }
+    if (typeof obj.kind === "string") return mapFailureCode(obj.kind);
+    if (isObj(obj.failure) && typeof obj.failure.code === "string") return mapFailureCode(obj.failure.code);
+    return "";
+  }
+
+  function parseErrorResult(result) {
+    let text = "";
+    if (Array.isArray(result.content)) {
+      for (let i = 0; i < result.content.length; i += 1) {
+        const item = result.content[i];
+        if (isObj(item) && item.type === "text" && typeof item.text === "string" && item.text.trim()) {
+          text = item.text.trim();
+          break;
+        }
+      }
+    }
+    if (text) {
+      if (text[0] === "{" || text[0] === "[") {
+        try {
+          const parsed = JSON.parse(text);
+          if (isObj(parsed)) return extractErrorFromObject(parsed, 0) || "Step completion could not be recorded.";
+        } catch (_) {}
+        return "Step completion could not be recorded.";
+      }
+      return text;
+    }
+    if (isObj(result.structuredContent)) {
+      return extractErrorFromObject(result.structuredContent, 0) || "Step completion could not be recorded.";
+    }
+    return "Step completion could not be recorded.";
+  }
+
+  function extractCheckPreview(details, command, passed) {
+    if (typeof details === "string" && details.trim()) {
+      const lines = details.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+      const cmdLine = typeof command === "string" && command.trim() ? "$ " + command.trim() : "";
+      if (lines.length && cmdLine && lines[0].trim() === cmdLine) lines.shift();
+      if (lines.length && /^\[exit [^;\]]+;\s*queue \d+ms;\s*execution \d+ms\]$/.test(lines[0].trim())) lines.shift();
+      if (lines.length && /^…\(truncated \d+ chars\)…/.test(lines[0].trim())) {
+        lines[0] = lines[0].trim().replace(/^…\(truncated \d+ chars\)…\s*/, "");
+        if (!lines[0]) lines.shift();
+      }
+      const meaningful = lines.map(function (l) { return l.trim(); }).filter(Boolean);
+      if (meaningful.length) {
+        const chosen = !passed ? meaningful[meaningful.length - 1] : meaningful[0];
+        return chosen.length > 160 ? chosen.slice(0, 159) + "…" : chosen;
+      }
+    }
+    if (typeof command === "string" && command.trim()) return "$ " + command.trim();
+    return "";
+  }
+
+  function normalizeCheck(c, index) {
+    const exec = isObj(c.execution) ? c.execution : null;
+    const reused = Boolean(c.reused === true || (exec && exec.kind === "reused"));
+    const passed = Boolean(c.passed);
+    const exitCode = typeof c.exit_code === "number"
+      ? c.exit_code
+      : (exec && exec.kind === "exited" && typeof exec.code === "number" ? exec.code : null);
+    let outcome = "";
+    if (reused) outcome = "Reused";
+    else if (exec && exec.kind === "timed_out") outcome = "Timed out";
+    else if (exec && exec.kind === "cancelled") outcome = "Cancelled";
+    else if (exec && exec.kind === "launch_failed") outcome = "Launch failed";
+    else if (typeof exitCode === "number") outcome = "Exit " + exitCode;
+    else if (c.verified === false) outcome = passed ? "Self-reported pass" : "Self-reported fail";
+
+    return {
+      name: typeof c.name === "string" && c.name.trim() ? c.name.trim() : "Check " + (index + 1),
+      type: fmtLabel(c.type),
+      required: typeof c.required === "boolean" ? c.required : null,
+      passed: passed,
+      reused: reused,
+      outcome: outcome,
+      durationMs: typeof c.duration_ms === "number" ? c.duration_ms : null,
+      preview: extractCheckPreview(c.details, c.command, passed)
+    };
+  }
+
+  function parseReceiptPayload(params) {
+    if (!isObj(params)) return { ok: false, error: "Step completion returned no result." };
+    if (params.isError === true) return { ok: false, error: parseErrorResult(params) };
+
+    let raw = null;
+    if (isObj(params.structuredContent)) raw = params.structuredContent;
+    else if (Array.isArray(params.content)) {
+      for (let i = 0; i < params.content.length; i += 1) {
+        const item = params.content[i];
+        if (isObj(item) && item.type === "text" && typeof item.text === "string") {
+          try { raw = JSON.parse(item.text); } catch (_) { return { ok: false, error: "Step completion details could not be read." }; }
+          break;
+        }
+      }
+    }
+    const stepOut = isObj(raw) ? (isObj(raw.value) ? raw.value : raw) : null;
+    if (isObj(raw) && (raw.ok === false || isObj(raw.failure))) {
+      return { ok: false, error: extractErrorFromObject(raw, 0) || "Step could not be completed." };
+    }
+    const metaReceipt = isObj(params._meta) && isObj(params._meta["magistr/stepReceipt"])
+      ? params._meta["magistr/stepReceipt"]
+      : null;
+
+    if (!stepOut && !metaReceipt) return { ok: false, error: "Step completion details could not be read." };
+
+    const metaStep = metaReceipt && isObj(metaReceipt.step) ? metaReceipt.step : null;
+    const stepSrc = metaStep || stepOut || {};
+    const stepId = (typeof stepSrc.id === "string" && stepSrc.id.trim()) || (stepOut && typeof stepOut.id === "string" ? stepOut.id.trim() : "");
+    const title = (typeof stepSrc.title === "string" && stepSrc.title.trim()) ||
+      (stepOut && typeof stepOut.title === "string" && stepOut.title.trim()) ||
+      stepId || "Completed step";
+    const stepType = fmtLabel((typeof stepSrc.type === "string" ? stepSrc.type : "") || (stepOut && typeof stepOut.type === "string" ? stepOut.type : ""));
+    const statusRaw = (typeof stepSrc.status === "string" && stepSrc.status.trim()) ||
+      (stepOut && typeof stepOut.status === "string" && stepOut.status.trim()) || "done";
+    const startedAt = (typeof stepSrc.started_at === "string" ? stepSrc.started_at.trim() : "") ||
+      (stepOut && typeof stepOut.started_at === "string" ? stepOut.started_at.trim() : "");
+    const completedAt = (typeof stepSrc.completed_at === "string" ? stepSrc.completed_at.trim() : "") ||
+      (stepOut && typeof stepOut.completed_at === "string" ? stepOut.completed_at.trim() : "") ||
+      (metaReceipt && typeof metaReceipt.captured_at === "string" ? metaReceipt.captured_at.trim() : "");
+
+    let elapsedMs = null;
+    if (startedAt && completedAt) {
+      const sMs = Date.parse(startedAt);
+      const cMs = Date.parse(completedAt);
+      if (Number.isFinite(sMs) && Number.isFinite(cMs) && cMs >= sMs) elapsedMs = cMs - sMs;
+    }
+
+    const t = metaReceipt && isObj(metaReceipt.totals) ? metaReceipt.totals : null;
+    const checksArr = metaReceipt && Array.isArray(metaReceipt.checks) ? metaReceipt.checks.filter(isObj) : [];
+    const progressArr = metaReceipt && Array.isArray(metaReceipt.progress) ? metaReceipt.progress.filter(isObj) : [];
+    const artifactsArr = metaReceipt && Array.isArray(metaReceipt.artifacts) ? metaReceipt.artifacts.filter(isObj) : [];
+
+    const omittedChecksMeta = metaReceipt && typeof metaReceipt.omitted_checks === "number" ? Math.max(0, metaReceipt.omitted_checks) : 0;
+    const omittedProgressMeta = metaReceipt && typeof metaReceipt.omitted_progress === "number" ? Math.max(0, metaReceipt.omitted_progress) : 0;
+    const omittedArtifactsMeta = metaReceipt && typeof metaReceipt.omitted_artifacts === "number" ? Math.max(0, metaReceipt.omitted_artifacts) : 0;
+
+    const checksTotal = t && typeof t.checks === "number"
+      ? t.checks
+      : (stepOut && typeof stepOut.checks_count === "number" ? stepOut.checks_count : checksArr.length + omittedChecksMeta);
+    const progressTotal = t && typeof t.progress === "number"
+      ? t.progress
+      : (stepOut && typeof stepOut.progress_count === "number" ? stepOut.progress_count : progressArr.length + omittedProgressMeta);
+    const artifactsTotal = t && typeof t.artifacts === "number"
+      ? t.artifacts
+      : (stepOut && typeof stepOut.artifacts_count === "number" ? stepOut.artifacts_count : artifactsArr.length + omittedArtifactsMeta);
+
+    const passedTotal = t && typeof t.passed === "number" ? t.passed : null;
+    const failedTotal = t && typeof t.failed === "number" ? t.failed : null;
+    const requiredFailedTotal = t && typeof t.required_failed === "number" ? t.required_failed : 0;
+
+    return {
+      ok: true,
+      data: {
+        hasDetailedReceipt: Boolean(metaReceipt),
+        stepId: stepId,
+        title: title,
+        stepType: stepType,
+        statusRaw: statusRaw.toLowerCase(),
+        statusLabel: fmtLabel(statusRaw),
+        completedAt: completedAt,
+        elapsedMs: elapsedMs,
+        totals: {
+          checks: checksTotal,
+          passed: passedTotal,
+          failed: failedTotal,
+          requiredFailed: requiredFailedTotal,
+          progress: progressTotal,
+          artifacts: artifactsTotal
+        },
+        checks: checksArr.map(normalizeCheck).sort(function (a, b) {
+          if (a.passed === b.passed) return 0;
+          return a.passed ? 1 : -1;
+        }),
+        omittedChecksMeta: omittedChecksMeta,
+        progress: progressArr,
+        omittedProgressMeta: omittedProgressMeta,
+        artifacts: artifactsArr,
+        omittedArtifactsMeta: omittedArtifactsMeta
+      }
+    };
+  }
+
+  function renderChecksSection(d) {
+    el.checksSection.hidden = false;
+    clearNode(el.checksList);
+
+    if (d.hasDetailedReceipt && d.checks.length > 0) {
+      const shown = d.checks.slice(0, MAX_CHECKS_SHOWN);
+      const totalAtCompletion = Math.max(d.totals.checks, d.checks.length + d.omittedChecksMeta);
+      const omitted = Math.max(0, d.checks.length - shown.length) + d.omittedChecksMeta;
+      const summaryParts = [];
+      if (d.totals.passed !== null) summaryParts.push(fmtNum(d.totals.passed) + " passed");
+      if (d.totals.failed !== null && d.totals.failed > 0) summaryParts.push(fmtNum(d.totals.failed) + " failed");
+      if (!summaryParts.length) summaryParts.push(fmtNum(totalAtCompletion) + (totalAtCompletion === 1 ? " check" : " checks"));
+      el.checksSummary.textContent = summaryParts.join(" · ");
+
+      shown.forEach(function (c) {
+        const row = makeNode("div", "mini-row");
+        const head = makeNode("div", "mini-row-head");
+        const titleWrap = makeNode("div", "row-title-wrap");
+        const nameNode = makeNode("span", "row-name", c.name);
+        nameNode.setAttribute("title", c.name);
+        titleWrap.appendChild(nameNode);
+        const metaBits = [];
+        if (c.type) metaBits.push(c.type);
+        if (c.required !== null) metaBits.push(c.required ? "Required" : "Optional");
+        if (c.outcome) metaBits.push(c.outcome);
+        const dur = fmtDuration(c.durationMs);
+        if (dur) metaBits.push(dur);
+        if (metaBits.length) {
+          const metaStr = metaBits.join(" · ");
+          const metaNode = makeNode("span", "row-meta", metaStr);
+          metaNode.setAttribute("title", metaStr);
+          titleWrap.appendChild(metaNode);
+        }
+        head.appendChild(titleWrap);
+
+        const badges = makeNode("div", "badges");
+        if (c.reused) badges.appendChild(makeNode("span", "pill pill-compact pill-reused", "Reused"));
+        badges.appendChild(makeNode("span", "pill pill-compact " + (c.passed ? "pill-pass" : "pill-fail"), c.passed ? "Pass" : "Fail"));
+        head.appendChild(badges);
+        row.appendChild(head);
+
+        if (c.preview) {
+          const prevNode = makeNode("p", "row-preview", c.preview);
+          prevNode.setAttribute("title", c.preview);
+          row.appendChild(prevNode);
+        }
+        el.checksList.appendChild(row);
+      });
+
+      if (omitted > 0) {
+        el.checksOmitted.textContent = "+" + fmtNum(omitted) + " more " + (omitted === 1 ? "check" : "checks") +
+          " omitted (" + fmtNum(totalAtCompletion) + " total at completion)";
+        el.checksOmitted.hidden = false;
+      } else {
+        el.checksOmitted.hidden = true;
+      }
+      return;
+    }
+
+    const total = d.totals.checks;
+    el.checksSummary.textContent = fmtNum(total) + (total === 1 ? " check" : " checks");
+    el.checksOmitted.hidden = true;
+    const msg = total > 0
+      ? fmtNum(total) + " " + (total === 1 ? "check" : "checks") + " recorded at completion."
+      : "No checks recorded for this step.";
+    el.checksList.appendChild(makeNode("p", "fallback-note", msg));
+  }
+
+  function renderProgressSection(d) {
+    el.progressSection.hidden = false;
+    clearNode(el.progressList);
+
+    if (d.hasDetailedReceipt && d.progress.length > 0) {
+      const shown = d.progress.slice(0, MAX_PROGRESS_SHOWN);
+      const totalAtCompletion = Math.max(d.totals.progress, d.progress.length + d.omittedProgressMeta);
+      const omitted = Math.max(0, d.progress.length - shown.length) + d.omittedProgressMeta;
+      el.progressSummary.textContent = fmtNum(totalAtCompletion) + (totalAtCompletion === 1 ? " update" : " updates");
+
+      shown.forEach(function (p) {
+        const row = makeNode("div", "mini-row");
+        const head = makeNode("div", "prog-head");
+        const left = makeNode("div", "prog-left");
+        const pType = fmtLabel(p.type);
+        if (pType) left.appendChild(makeNode("span", "pill pill-compact", pType));
+        const descText = typeof p.description === "string" && p.description.trim() ? p.description.trim() : "Progress recorded";
+        const descNode = makeNode("span", "prog-desc", descText);
+        descNode.setAttribute("title", descText);
+        left.appendChild(descNode);
+        head.appendChild(left);
+
+        const filesCount = (Array.isArray(p.files_touched) ? p.files_touched.length : 0) +
+          (typeof p.omitted_files === "number" ? Math.max(0, p.omitted_files) : 0);
+        if (filesCount > 0) {
+          head.appendChild(makeNode("span", "prog-files", fmtNum(filesCount) + (filesCount === 1 ? " file" : " files")));
+        }
+        row.appendChild(head);
+
+        if (typeof p.result === "string" && p.result.trim()) {
+          const resText = "Result: " + p.result.trim();
+          const resNode = makeNode("p", "prog-result", resText);
+          resNode.setAttribute("title", resText);
+          row.appendChild(resNode);
+        }
+        el.progressList.appendChild(row);
+      });
+
+      if (omitted > 0) {
+        el.progressOmitted.textContent = "+" + fmtNum(omitted) + " more progress " +
+          (omitted === 1 ? "update" : "updates") + " omitted (" + fmtNum(totalAtCompletion) + " total at completion)";
+        el.progressOmitted.hidden = false;
+      } else {
+        el.progressOmitted.hidden = true;
+      }
+      return;
+    }
+
+    const total = d.totals.progress;
+    el.progressSummary.textContent = fmtNum(total) + (total === 1 ? " update" : " updates");
+    el.progressOmitted.hidden = true;
+    const msg = total > 0
+      ? fmtNum(total) + " progress " + (total === 1 ? "update" : "updates") + " recorded at completion."
+      : "No progress updates recorded.";
+    el.progressList.appendChild(makeNode("p", "fallback-note", msg));
+  }
+
+  function renderArtifactsSection(d) {
+    const totalAtCompletion = Math.max(d.totals.artifacts, d.artifacts.length + d.omittedArtifactsMeta);
+    if (totalAtCompletion <= 0 && d.artifacts.length === 0) {
+      el.artifactsSection.hidden = true;
+      return;
+    }
+    el.artifactsSection.hidden = false;
+    el.artifactsSummary.textContent = fmtNum(totalAtCompletion) + (totalAtCompletion === 1 ? " artifact" : " artifacts");
+    clearNode(el.artifactsList);
+
+    if (d.hasDetailedReceipt && d.artifacts.length > 0) {
+      const shown = d.artifacts.slice(0, MAX_ARTIFACTS_SHOWN);
+      const omitted = Math.max(0, d.artifacts.length - shown.length) + d.omittedArtifactsMeta;
+      const typeMap = { pr: "Pull request", commit: "Commit", file: "File", config: "Config", deployment: "Deployment", release: "Release" };
+      shown.forEach(function (a) {
+        const chip = makeNode("div", "artifact-chip");
+        const aType = fmtLabel(a.type, typeMap) || "Artifact";
+        const aRef = typeof a.ref === "string" && a.ref.trim() ? a.ref.trim() : (typeof a.description === "string" && a.description.trim() ? a.description.trim() : "Recorded");
+        chip.appendChild(makeNode("span", "art-type", aType));
+        const refNode = makeNode("code", "art-ref", aRef);
+        refNode.setAttribute("title", aRef);
+        chip.appendChild(refNode);
+        el.artifactsList.appendChild(chip);
+      });
+      if (omitted > 0) {
+        el.artifactsOmitted.textContent = "+" + fmtNum(omitted) + " more " +
+          (omitted === 1 ? "artifact" : "artifacts") + " omitted (" + fmtNum(totalAtCompletion) + " total at completion)";
+        el.artifactsOmitted.hidden = false;
+      } else {
+        el.artifactsOmitted.hidden = true;
+      }
+      return;
+    }
+
+    el.artifactsOmitted.hidden = true;
+    el.artifactsList.appendChild(makeNode("p", "fallback-note", fmtNum(totalAtCompletion) + " " +
+      (totalAtCompletion === 1 ? "artifact" : "artifacts") + " recorded at completion."));
+  }
+
+  function render() {
+    el.loadingDot.hidden = !state.busy;
+    el.liveState.hidden = !state.busy;
+
+    if (state.errorText && !state.receipt) {
+      el.card.className = "card card-error";
+      el.stepTitle.textContent = "Step receipt";
+      el.stepIdTag.hidden = true;
+      el.typePill.hidden = true;
+      el.statusPill.className = "pill pill-fail";
+      el.statusPill.textContent = "Error";
+      el.snapshotBar.hidden = true;
+      el.errorBanner.textContent = state.errorText;
+      el.errorBanner.hidden = false;
+      el.checksSection.hidden = true;
+      el.progressSection.hidden = true;
+      el.artifactsSection.hidden = true;
+      el.emptyNote.hidden = true;
+      scheduleSizeReport();
+      return;
+    }
+
+    if (!state.receipt) {
+      el.card.className = "card card-idle";
+      el.stepTitle.textContent = "Step receipt";
+      el.stepIdTag.hidden = true;
+      el.typePill.hidden = true;
+      el.statusPill.className = "pill";
+      el.statusPill.textContent = state.busy ? "Finishing" : "Waiting";
+      el.snapshotBar.hidden = true;
+      el.errorBanner.hidden = true;
+      el.checksSection.hidden = true;
+      el.progressSection.hidden = true;
+      el.artifactsSection.hidden = true;
+      el.emptyNote.hidden = false;
+      el.emptyNote.textContent = state.busy ? "Finishing step..." : "Waiting for step completion details.";
+      scheduleSizeReport();
+      return;
+    }
+
+    const d = state.receipt;
+    el.emptyNote.hidden = true;
+    el.errorBanner.hidden = true;
+    const hasRequiredFailed = d.totals.requiredFailed > 0;
+    el.card.className = "card " + (hasRequiredFailed ? "card-warn" : "");
+
+    if (d.stepId) {
+      el.stepIdTag.textContent = d.stepId;
+      el.stepIdTag.hidden = false;
+    } else {
+      el.stepIdTag.hidden = true;
+    }
+    if (d.stepType) {
+      el.typePill.textContent = d.stepType;
+      el.typePill.hidden = false;
+    } else {
+      el.typePill.hidden = true;
+    }
+    el.statusPill.className = "pill " + (d.statusRaw === "done" ? "pill-pass" : d.statusRaw === "waiting" ? "pill-warn" : "");
+    el.statusPill.textContent = d.statusLabel || "Done";
+    el.stepTitle.textContent = d.title;
+
+    el.snapshotBar.hidden = false;
+    const formattedCompleted = fmtTimestamp(d.completedAt);
+    el.snapshotLabel.textContent = formattedCompleted
+      ? "Snapshot · Completed " + formattedCompleted
+      : "Snapshot · Completed at tool completion";
+    if (d.completedAt) el.snapshotLabel.setAttribute("title", d.completedAt);
+    else el.snapshotLabel.removeAttribute("title");
+
+    const elapsedStr = fmtDuration(d.elapsedMs);
+    if (elapsedStr) {
+      el.elapsedLabel.textContent = "Elapsed: " + elapsedStr;
+      el.elapsedLabel.hidden = false;
+    } else {
+      el.elapsedLabel.hidden = true;
+    }
+
+    clearNode(el.totalsRow);
+    if (d.totals.passed !== null) {
+      el.totalsRow.appendChild(makeNode("span", "pill pill-compact pill-pass", fmtNum(d.totals.passed) + " passed"));
+      if (d.totals.failed !== null && d.totals.failed > 0) {
+        el.totalsRow.appendChild(makeNode("span", "pill pill-compact pill-fail", fmtNum(d.totals.failed) + " failed"));
+      }
+    } else {
+      el.totalsRow.appendChild(makeNode("span", "pill pill-compact", fmtNum(d.totals.checks) + (d.totals.checks === 1 ? " check" : " checks")));
+    }
+    el.totalsRow.appendChild(makeNode("span", "pill pill-compact", fmtNum(d.totals.progress) + (d.totals.progress === 1 ? " update" : " updates")));
+    if (d.totals.artifacts > 0) {
+      el.totalsRow.appendChild(makeNode("span", "pill pill-compact", fmtNum(d.totals.artifacts) + (d.totals.artifacts === 1 ? " artifact" : " artifacts")));
+    }
+
+    renderChecksSection(d);
+    renderProgressSection(d);
+    renderArtifactsSection(d);
+
+    scheduleSizeReport();
+  }
+
+  function handleMessage(event) {
+    const msg = event && event.data;
+    if (!isObj(msg) || msg.jsonrpc !== "2.0") return;
+    if (typeof msg.method === "string") {
+      if (msg.method === "ping" && msg.id !== undefined && msg.id !== null) {
+        postToHost({ jsonrpc: "2.0", id: msg.id, result: {} });
+      } else if (msg.method === "ui/notifications/host-context-changed") {
+        applyHostContext(msg.params);
+      } else if (msg.method === "ui/notifications/tool-input") {
+        state.busy = true;
+        render();
+      } else if (msg.method === "ui/notifications/tool-result") {
+        state.busy = false;
+        const parsed = parseReceiptPayload(msg.params);
+        if (!parsed.ok) {
+          state.receipt = null;
+          state.errorText = parsed.error;
+        } else {
+          state.errorText = null;
+          state.receipt = parsed.data;
+        }
+        render();
+      }
+      return;
+    }
+    if (msg.id === INIT_ID && !state.initialized) {
+      if (msg.error || !isObj(msg.result)) {
+        state.errorText = "Could not connect to the host.";
+        render();
+        return;
+      }
+      applyHostContext(msg.result.hostContext);
+      state.initialized = true;
+      postToHost({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
+      render();
+    }
+  }
+
+  window.addEventListener("message", handleMessage);
+  window.addEventListener("resize", scheduleSizeReport);
+  if (typeof ResizeObserver === "function") {
+    try {
+      const ro = new ResizeObserver(scheduleSizeReport);
+      ro.observe(document.documentElement);
+    } catch (_) {}
+  }
+  postToHost({
+    jsonrpc: "2.0",
+    id: INIT_ID,
+    method: "ui/initialize",
+    params: { protocolVersion: "2026-01-26", appInfo: { name: "Magistr", version: "1.0.0" }, appCapabilities: {} }
+  });
+})();
+</script>
+</body>
+</html>

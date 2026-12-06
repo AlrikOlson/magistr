@@ -1,5 +1,6 @@
 use rmcp::{
-    ErrorData, handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router,
+    ErrorData, RoleServer, handler::server::wrapper::Parameters, model::CallToolResult,
+    service::RequestContext, tool, tool_router,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -359,13 +360,24 @@ impl RunService {
     pub async fn finish_step(
         &self,
         Parameters(args): Parameters<CompleteArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let artifacts = args.artifacts.into_iter().map(Artifact::from).collect();
-        Self::typed_result(
-            self.use_cases
-                .complete_step(&args.step_id, artifacts)
-                .map(|observed| observed.map(StepResult::from)),
-        )
+        match self.use_cases.complete_step(&args.step_id, artifacts) {
+            Ok(observed) => {
+                let step = observed.value.clone();
+                let mut result = Self::typed_result(Ok(observed.map(StepResult::from)))?;
+                let check_results = self.use_cases.step_check_results(&step).unwrap_or_default();
+                crate::mcp::AppViews::attach_step_receipt_meta(
+                    &mut result,
+                    &step,
+                    &check_results,
+                    &context,
+                );
+                Ok(result)
+            }
+            Err(error) => Self::typed_result::<StepResult>(Err(error)),
+        }
     }
 
     #[tool(

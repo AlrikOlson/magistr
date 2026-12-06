@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "suite": "inline-cards",
+  "renderer": "chromium",
+  "renderer_version": "153.0.8010.12",
+  "timestamp": "2026-12-06T01:01:04.495769+00:00",
+  "views": {
+    "check-card.html": {
+      "uri": "ui://magistr/check-card.html",
+      "html_sha256": "1c73bcbb3f56667f91ca4746cf94d7658420d11ca734486366a33702f81e5363",
+      "html_bytes": 38689
+    },
+    "step-receipt.html": {
+      "uri": "ui://magistr/step-receipt.html",
+      "html_sha256": "8ff88639e0bf6e28a2c331d2b7e54f1991afe3db8414905329da6192667dcfef",
+      "html_bytes": 41105
+    }
+  },
+  "viewports": {
+    "check-pass-light.png": {
+      "width": 680,
+      "height": 360
+    },
+    "check-pass-dark.png": {
+      "width": 680,
+      "height": 360
+    },
+    "check-fail-light.png": {
+      "width": 680,
+      "height": 573
+    },
+    "check-fail-dark.png": {
+      "width": 680,
+      "height": 573
+    },
+    "step-receipt-light.png": {
+      "width": 680,
+      "height": 689
+    },
+    "step-receipt-dark.png": {
+      "width": 680,
+      "height": 689
+    }
+  },
+  "images": {
+    "check-pass-light.png": "4d668bac6b10520503f8446e7b862fd4048e59248fb3812a838d6f59273fae38",
+    "check-pass-dark.png": "ecd456e6c2294e83f570add5ef8871c748b19ba937d0467a11471418adbfbbf3",
+    "check-fail-light.png": "be5ef7b9065d85e86dd83e6b3e2500b58e8b37eb1af655e8cd59932d2b16e72b",
+    "check-fail-dark.png": "7d2de28fadc7e7079e898a134f60b62ca2f164d0f521f3a7f638eff71203fdb4",
+    "step-receipt-light.png": "83888a16316ebe7cd2818b0d611a17c76d2dfc2978b3dede4faa95a9329f94eb",
+    "step-receipt-dark.png": "9100d79e50976e550b1fc5dc4f036d759c51e8bfd67ca144505e52dc9d9ade45"
+  },
+  "checks": {
+    "static_sandbox": true,
+    "zero_network_and_storage": true,
+    "zero_tools_call": true,
+    "check_card_handshake_and_size": true,
+    "check_card_pass_and_reused": true,
+    "check_card_fail_truncation_and_bounds": true,
+    "check_card_snapshot_invariance": true,
+    "check_card_stale_and_error_states": true,
+    "step_receipt_handshake_and_size": true,
+    "step_receipt_dense_and_omissions": true,
+    "step_receipt_fallback_and_error": true,
+    "theme_switching": true
+  },
+  "passed": true
+}

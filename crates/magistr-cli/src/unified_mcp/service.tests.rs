@@ -1,6 +1,7 @@
 use super::*;
 
 use std::borrow::Cow;
+use std::sync::Mutex;
 
 use magistr_workflow::decision::DecisionService;
 use magistr_workflow::decision::config::DecisionConfig;
@@ -9,6 +10,7 @@ use magistr_workflow::mcp::UnifiedService;
 use magistr_workflow::plan::{PlanEngine, PlanService};
 use magistr_workflow::request::{RequestEngine, RequestService};
 use magistr_workflow::run::RunService;
+use magistr_workflow::run::domain::step::StepType;
 use magistr_workflow::run::engine::RunEngine;
 use rmcp::{
     ClientHandler,
@@ -34,7 +36,26 @@ fn composed_results_preserve_both_wire_representations_and_failure() {
 fn build_workflow_unified() -> UnifiedService {
     let mut cfg = DecisionConfig::default();
     cfg.display.color_output = false;
-    let run = RunService::new(RunEngine::new("test-unified-mcp".into()));
+    let mut engine = RunEngine::new("test-unified-mcp".into());
+    engine
+        .set_goal(
+            "Verify unified MCP inline card forwarding".into(),
+            vec![],
+            vec![],
+            "unified-inline".into(),
+        )
+        .expect("set goal");
+    engine
+        .add_step(
+            "step-1".into(),
+            "Verify inline cards through unified MCP".into(),
+            StepType::Implement,
+            None,
+            None,
+        )
+        .expect("add step");
+    engine.start_step("step-1").expect("start step");
+    let run = RunService::new(engine);
     let plan = PlanService::new(PlanEngine::new("test-unified-mcp".into()), run.use_cases());
     UnifiedService::new(
         DecisionService::new(ReasoningServer::new(cfg)),
@@ -44,10 +65,13 @@ fn build_workflow_unified() -> UnifiedService {
     )
 }
 
+type ObservedCapabilities = Arc<Mutex<Vec<(String, Option<ClientCapabilities>)>>>;
+
 #[derive(Clone)]
 struct StubWorkflow {
     unified: UnifiedService,
     context_payload: Value,
+    observed_capabilities: ObservedCapabilities,
 }
 
 impl ServerHandler for StubWorkflow {
@@ -87,6 +111,10 @@ impl ServerHandler for StubWorkflow {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        self.observed_capabilities
+            .lock()
+            .expect("observed_capabilities lock")
+            .push((request.name.to_string(), context.client_capabilities()));
         if request.name == "magistr_context" {
             let mut result =
                 CallToolResult::success(vec![ContentBlock::text(self.context_payload.to_string())]);
@@ -183,6 +211,7 @@ struct TestHarness {
     catalog: Catalog,
     expected_resources: ListResourcesResult,
     expected_pinned: rmcp::model::ReadResourceResult,
+    observed_capabilities: ObservedCapabilities,
     workflow_client: RunningService<RoleClient, ForwardClient>,
     workspace_client: RunningService<RoleClient, ForwardClient>,
     handles: Vec<JoinHandle<()>>,
@@ -191,9 +220,11 @@ struct TestHarness {
 impl TestHarness {
     async fn start(enable_ui: bool, context_payload: Value) -> Self {
         let forward = ForwardClient::default();
+        let observed_capabilities = Arc::new(Mutex::new(Vec::new()));
         let workflow_srv = StubWorkflow {
             unified: build_workflow_unified(),
             context_payload,
+            observed_capabilities: Arc::clone(&observed_capabilities),
         };
         let (wf_server_io, wf_client_io) = tokio::io::duplex(256 * 1024);
         let wf_handle = tokio::spawn(async move {
@@ -267,6 +298,7 @@ impl TestHarness {
             catalog,
             expected_resources,
             expected_pinned,
+            observed_capabilities,
             workflow_client,
             workspace_client,
             handles: vec![svc_handle, wf_handle, ws_handle],
@@ -283,6 +315,26 @@ impl TestHarness {
     }
 }
 
+fn call_params(name: &str, args: Value) -> CallToolRequestParams {
+    CallToolRequestParams::new(name.to_owned())
+        .with_arguments(args.as_object().cloned().expect("object arguments"))
+}
+
+fn normalize_finish_timestamps(value: &mut Value) {
+    if let Some(obj) = value.as_object_mut() {
+        for key in ["started_at", "completed_at"] {
+            if let Some(v) = obj.get_mut(key)
+                && v.is_string()
+            {
+                *v = Value::String("<timestamp>".into());
+            }
+        }
+        for child in obj.values_mut() {
+            normalize_finish_timestamps(child);
+        }
+    }
+}
+
 #[tokio::test]
 async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
     let sample_context = json!({
@@ -291,6 +343,11 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         "phase": "implementing",
         "checks": []
     });
+    let all_ui_uris = [
+        AppViews::OVERVIEW_URI,
+        AppViews::CHECK_CARD_URI,
+        AppViews::STEP_RECEIPT_URI,
+    ];
 
     // Plain client (enable_ui: false): byte-for-byte unchanged tools/resources/calls.
     let plain = TestHarness::start(false, sample_context.clone()).await;
@@ -338,15 +395,17 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         "plain client resources/list must match UnifiedService"
     );
 
-    assert!(
-        plain
-            .client
-            .peer()
-            .read_resource(ReadResourceRequestParams::new(AppViews::OVERVIEW_URI))
-            .await
-            .is_err(),
-        "plain client must be refused when reading ui:// resources"
-    );
+    for uri in all_ui_uris {
+        assert!(
+            plain
+                .client
+                .peer()
+                .read_resource(ReadResourceRequestParams::new(uri))
+                .await
+                .is_err(),
+            "plain client must be refused when reading {uri}"
+        );
+    }
 
     let plain_pinned = plain
         .client
@@ -378,9 +437,71 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         serde_json::from_str::<Value>(&text.text).expect("parse context JSON"),
         sample_context
     );
+
+    let plain_check = plain
+        .client
+        .peer()
+        .call_tool(call_params(
+            "check_step",
+            json!({
+                "step_id": "step-1",
+                "type": "manual",
+                "name": "unified-check",
+                "passed": true,
+                "details": "ok",
+                "required": true
+            }),
+        ))
+        .await
+        .expect("plain call_tool(check_step)");
+    assert_ne!(plain_check.is_error, Some(true));
+    assert!(plain_check.meta.is_none());
+
+    let plain_finish = plain
+        .client
+        .peer()
+        .call_tool(call_params(
+            "finish_step",
+            json!({
+                "step_id": "step-1",
+                "artifacts": [{
+                    "type": "file",
+                    "ref": "src/lib.rs",
+                    "description": "Updated lib"
+                }]
+            }),
+        ))
+        .await
+        .expect("plain call_tool(finish_step)");
+    assert_ne!(
+        plain_finish.is_error,
+        Some(true),
+        "plain finish_step failed: {plain_finish:?}"
+    );
+    assert!(
+        plain_finish.meta.is_none(),
+        "plain finish_step must return meta: None"
+    );
+    {
+        let observed = plain
+            .observed_capabilities
+            .lock()
+            .expect("plain observed_capabilities");
+        let finish_caps = observed
+            .iter()
+            .find(|(name, _)| name == "finish_step")
+            .expect("StubWorkflow observed plain finish_step")
+            .1
+            .as_ref();
+        assert!(
+            !AppViews::supports_mcp_apps(finish_caps),
+            "plain client must not forward io.modelcontextprotocol/ui capability"
+        );
+    }
     plain.shutdown().await;
 
-    // MCP Apps client (enable_ui: true): decorates only `context` and serves `ui://`.
+    // MCP Apps client (enable_ui: true): decorates context, check_step, finish_step,
+    // serves all 3 ui:// views, and forwards io.modelcontextprotocol/ui capability.
     let apps = TestHarness::start(true, sample_context).await;
     let direct_tools = apps.catalog.direct_tools();
     let apps_list = apps
@@ -429,18 +550,54 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         }))
     );
 
-    for wire_tool in apps_list.tools.iter().filter(|t| t.name != "context") {
-        let baseline_tool = direct_tools
-            .iter()
-            .find(|t| t.name == wire_tool.name)
-            .expect("matching baseline direct tool");
-        assert_eq!(
-            serde_json::to_string(wire_tool).expect("serialize wire tool"),
-            serde_json::to_string(baseline_tool).expect("serialize baseline tool"),
-            "non-context tool {} must remain untouched",
-            wire_tool.name
-        );
-    }
+    let check_tool = apps_list
+        .tools
+        .iter()
+        .find(|t| t.name == "check_step")
+        .expect("check_step tool");
+    let check_meta = check_tool.meta.as_ref().expect("check_step _meta");
+    assert_eq!(
+        check_meta.get("ui"),
+        Some(&json!({ "resourceUri": AppViews::CHECK_CARD_URI }))
+    );
+    assert!(
+        !check_meta.contains_key(AppViews::ANTIGRAVITY_META_KEY),
+        "check_step must not declare aux_pane"
+    );
+
+    let finish_tool = apps_list
+        .tools
+        .iter()
+        .find(|t| t.name == "finish_step")
+        .expect("finish_step tool");
+    let finish_meta = finish_tool.meta.as_ref().expect("finish_step _meta");
+    assert_eq!(
+        finish_meta.get("ui"),
+        Some(&json!({ "resourceUri": AppViews::STEP_RECEIPT_URI }))
+    );
+    assert!(
+        !finish_meta.contains_key(AppViews::ANTIGRAVITY_META_KEY),
+        "finish_step must not declare aux_pane"
+    );
+
+    let unchanged_count = apps_list
+        .tools
+        .iter()
+        .filter(|t| !matches!(t.name.as_ref(), "context" | "check_step" | "finish_step"))
+        .map(|wire_tool| {
+            let baseline_tool = direct_tools
+                .iter()
+                .find(|t| t.name == wire_tool.name)
+                .expect("matching baseline direct tool");
+            assert_eq!(
+                serde_json::to_string(wire_tool).expect("serialize wire tool"),
+                serde_json::to_string(baseline_tool).expect("serialize baseline tool"),
+                "non-UI tool {} must remain untouched",
+                wire_tool.name
+            );
+        })
+        .count();
+    assert_eq!(unchanged_count, 9);
 
     let apps_resources = apps
         .client
@@ -448,46 +605,129 @@ async fn unified_mcp_service_serves_apps_only_to_capable_clients() {
         .list_resources(None)
         .await
         .expect("apps resources/list");
-    let overview_res = apps_resources
-        .resources
-        .iter()
-        .find(|r| r.uri == AppViews::OVERVIEW_URI)
-        .expect("apps client must list ui://magistr/overview.html");
-    assert_eq!(overview_res.mime_type.as_deref(), Some(AppViews::MIME_TYPE));
-    assert_eq!(
-        overview_res.meta.as_ref().and_then(|m| m.get("ui")),
-        Some(&json!({ "prefersBorder": false }))
-    );
+    for &(uri, expected_html) in AppViews::registered_html() {
+        let res = apps_resources
+            .resources
+            .iter()
+            .find(|r| r.uri == uri)
+            .unwrap_or_else(|| panic!("apps client must list {uri}"));
+        assert_eq!(res.mime_type.as_deref(), Some(AppViews::MIME_TYPE));
+        assert_eq!(
+            res.meta.as_ref().and_then(|m| m.get("ui")),
+            Some(&json!({ "prefersBorder": false }))
+        );
 
-    let overview_read = apps
+        let read = apps
+            .client
+            .peer()
+            .read_resource(ReadResourceRequestParams::new(uri))
+            .await
+            .unwrap_or_else(|e| panic!("apps read {uri}: {e:?}"));
+        assert_eq!(read.contents.len(), 1);
+        match &read.contents[0] {
+            ResourceContents::TextResourceContents {
+                uri: read_uri,
+                mime_type,
+                text,
+                meta,
+            } => {
+                assert_eq!(read_uri, uri);
+                assert_eq!(mime_type.as_deref(), Some(AppViews::MIME_TYPE));
+                assert_eq!(text, expected_html);
+                assert_eq!(
+                    meta.as_ref().and_then(|m| m.get("ui")),
+                    Some(&json!({ "prefersBorder": false }))
+                );
+            }
+            other => panic!("expected text resource contents, got {other:?}"),
+        }
+    }
+
+    let apps_check = apps
         .client
         .peer()
-        .read_resource(ReadResourceRequestParams::new(AppViews::OVERVIEW_URI))
+        .call_tool(call_params(
+            "check_step",
+            json!({
+                "step_id": "step-1",
+                "type": "manual",
+                "name": "unified-check",
+                "passed": true,
+                "details": "ok",
+                "required": true
+            }),
+        ))
         .await
-        .expect("apps read ui://magistr/overview.html");
-    assert_eq!(overview_read.contents.len(), 1);
-    let expected_html = AppViews::registered_html()
-        .iter()
-        .find(|&&(uri, _)| uri == AppViews::OVERVIEW_URI)
-        .expect("registered overview html")
-        .1;
-    match &overview_read.contents[0] {
-        ResourceContents::TextResourceContents {
-            uri,
-            mime_type,
-            text,
-            meta,
-        } => {
-            assert_eq!(uri, AppViews::OVERVIEW_URI);
-            assert_eq!(mime_type.as_deref(), Some(AppViews::MIME_TYPE));
-            assert_eq!(text, expected_html);
-            assert_eq!(
-                meta.as_ref().and_then(|m| m.get("ui")),
-                Some(&json!({ "prefersBorder": false }))
-            );
-        }
-        other => panic!("expected text resource contents, got {other:?}"),
+        .expect("apps call_tool(check_step)");
+    assert_ne!(apps_check.is_error, Some(true));
+    assert!(apps_check.meta.is_none());
+
+    let apps_finish = apps
+        .client
+        .peer()
+        .call_tool(call_params(
+            "finish_step",
+            json!({
+                "step_id": "step-1",
+                "artifacts": [{
+                    "type": "file",
+                    "ref": "src/lib.rs",
+                    "description": "Updated lib"
+                }]
+            }),
+        ))
+        .await
+        .expect("apps call_tool(finish_step)");
+    assert_ne!(
+        apps_finish.is_error,
+        Some(true),
+        "apps finish_step failed: {apps_finish:?}"
+    );
+    {
+        let observed = apps
+            .observed_capabilities
+            .lock()
+            .expect("apps observed_capabilities");
+        let finish_caps = observed
+            .iter()
+            .find(|(name, _)| name == "finish_step")
+            .expect("StubWorkflow observed apps finish_step")
+            .1
+            .as_ref();
+        assert!(
+            AppViews::supports_mcp_apps(finish_caps),
+            "Service::invoke must forward io.modelcontextprotocol/ui capability to StubWorkflow"
+        );
     }
+
+    let mut plain_norm = plain_finish
+        .structured_content
+        .clone()
+        .expect("plain finish structured");
+    let mut apps_norm = apps_finish
+        .structured_content
+        .clone()
+        .expect("apps finish structured");
+    normalize_finish_timestamps(&mut plain_norm);
+    normalize_finish_timestamps(&mut apps_norm);
+    assert_eq!(apps_norm, plain_norm);
+
+    let receipt = apps_finish
+        .meta
+        .as_ref()
+        .and_then(|m| m.get(AppViews::STEP_RECEIPT_META_KEY))
+        .expect("apps finish_step must forward _meta[\"magistr/stepReceipt\"]");
+    assert_eq!(receipt["step"]["id"], "step-1");
+    assert_eq!(receipt["totals"]["checks"], 1);
+    assert_eq!(receipt["totals"]["artifacts"], 1);
+    let receipt_checks = receipt["checks"].as_array().expect("receipt checks");
+    assert_eq!(receipt_checks.len(), 1);
+    assert_eq!(
+        receipt_checks[0]["execution"],
+        json!({ "kind": "self_reported", "passed": true })
+    );
+    assert_eq!(receipt_checks[0]["reused"], false);
+    assert!(receipt_checks[0]["duration_ms"].is_u64());
 
     apps.shutdown().await;
 }
