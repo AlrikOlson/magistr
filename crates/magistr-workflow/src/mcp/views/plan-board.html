@@ -440,11 +440,10 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
 
   function setSurfaceFromToolName(name) {
     if (name === "context" || name === "execute") state.surface = "execute";
-    else if (name === "magistr_context" || name === "plan_status" || name === "plan_get") state.surface = "direct";
+    else if (name === "magistr_context" || name === "plan_get") state.surface = "direct";
   }
 
-  function isExecuteFallbackError(errOrMsg) {
-    if (!errOrMsg) return false;
+  function extractErrorCodeAndText(errOrMsg) {
     let code = null;
     let text = "";
     if (typeof errOrMsg === "string") {
@@ -457,17 +456,29 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
         if (!text && typeof errOrMsg.error.message === "string") text = errOrMsg.error.message;
       }
     }
-    if (code === -32601) return true;
-    const lower = text.toLowerCase();
-    if (lower.indexOf("use execute") !== -1 ||
-        lower.indexOf("discovered operations") !== -1 ||
-        lower.indexOf("unknown tool") !== -1 ||
-        lower.indexOf("unknown operation") !== -1 ||
-        lower.indexOf("unknown method") !== -1 ||
-        lower.indexOf("method not found") !== -1) {
-      return true;
-    }
-    return false;
+    return { code: code, lower: text.toLowerCase() };
+  }
+
+  function isExecuteUnknownError(errOrMsg) {
+    if (!errOrMsg) return false;
+    const info = extractErrorCodeAndText(errOrMsg);
+    if (info.code === -32601) return true;
+    return info.lower.indexOf("unknown tool") !== -1 ||
+      info.lower.indexOf("unknown operation") !== -1 ||
+      info.lower.indexOf("unknown method") !== -1 ||
+      info.lower.indexOf("method not found") !== -1 ||
+      info.lower.indexOf("tool not found") !== -1;
+  }
+
+  function isUseExecuteError(errOrMsg) {
+    if (!errOrMsg) return false;
+    const info = extractErrorCodeAndText(errOrMsg);
+    return info.lower.indexOf("use execute") !== -1 ||
+      info.lower.indexOf("discovered operations") !== -1;
+  }
+
+  function isExecuteFallbackError(errOrMsg) {
+    return isUseExecuteError(errOrMsg) || isExecuteUnknownError(errOrMsg);
   }
 
   function mapFailureCode(code) {
@@ -483,6 +494,13 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
     return "Plan query did not complete.";
   }
 
+  function isBoilerplateStopMessage(text) {
+    if (typeof text !== "string") return false;
+    const lower = text.toLowerCase();
+    return lower.indexOf("stopped after this response") !== -1 ||
+      lower.indexOf("replay the script") !== -1;
+  }
+
   function plainErrorText(raw, depth) {
     if (typeof raw !== "string") return "";
     const trimmed = raw.trim();
@@ -496,25 +514,69 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
       }
       return "";
     }
+    if (/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(trimmed)) {
+      return mapFailureCode(trimmed);
+    }
     return trimmed;
   }
 
   function extractErrorFromObject(obj, depth) {
     if (!isObj(obj)) return "";
     const d = depth || 0;
+    if (Array.isArray(obj.receipts) && obj.receipts.length > 0 && d < 3) {
+      let failedRec = null;
+      for (let i = 0; i < obj.receipts.length; i += 1) {
+        if (isObj(obj.receipts[i]) && obj.receipts[i].failed === true) {
+          failedRec = obj.receipts[i];
+          break;
+        }
+      }
+      if (!failedRec && (!isObj(obj.failure) || obj.failure.code === "operation_failed")) {
+        const lastRec = obj.receipts[obj.receipts.length - 1];
+        if (isObj(lastRec)) failedRec = lastRec;
+      }
+      if (failedRec) {
+        let recErr = "";
+        if (isObj(failedRec.result)) {
+          recErr = extractErrorFromObject(failedRec.result, d + 1);
+        } else if (typeof failedRec.result === "string") {
+          recErr = plainErrorText(failedRec.result, d + 1);
+        }
+        if (recErr && !isBoilerplateStopMessage(recErr)) return recErr;
+      }
+    }
     if (isObj(obj.failure)) {
       const fm = plainErrorText(obj.failure.message, d);
-      if (fm) return fm;
+      if (fm && !(obj.failure.code === "operation_failed" && isBoilerplateStopMessage(fm))) {
+        return fm;
+      }
     }
     if (isObj(obj.stopped)) {
       const sm = plainErrorText(obj.stopped.message, d);
-      if (sm) return sm;
+      if (sm && !isBoilerplateStopMessage(sm)) return sm;
+    }
+    if (typeof obj.error_kind === "string") {
+      const msgText = plainErrorText(obj.message, d);
+      if (msgText) return msgText;
+      return mapFailureCode(obj.error_kind);
     }
     const msg = plainErrorText(obj.message, d);
     if (msg) return msg;
     if (isObj(obj.error)) {
       const em = plainErrorText(obj.error.message, d);
       if (em) return em;
+    } else if (typeof obj.error === "string") {
+      const es = plainErrorText(obj.error, d);
+      if (es) return es;
+    }
+    if (Array.isArray(obj.content)) {
+      for (let i = 0; i < obj.content.length; i += 1) {
+        const item = obj.content[i];
+        if (isObj(item) && item.type === "text" && typeof item.text === "string") {
+          const ct = plainErrorText(item.text, d + 1);
+          if (ct) return ct;
+        }
+      }
     }
     if (isObj(obj.failure) && typeof obj.failure.code === "string") {
       return mapFailureCode(obj.failure.code);
@@ -523,7 +585,11 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
   }
 
   function formatNoticeError(msg) {
-    const clean = (plainErrorText(msg, 0) || "Plan query did not complete.").replace(/[.!?]+$/, "");
+    let rawClean = plainErrorText(msg, 0);
+    if (!rawClean || isBoilerplateStopMessage(rawClean)) {
+      rawClean = "Plan query did not complete";
+    }
+    const clean = rawClean.replace(/[.!?]+$/, "");
     if (state.hasPlanData) return clean + ". Showing the last valid plan.";
     return clean + ".";
   }
@@ -605,31 +671,39 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
 
   function extractInnerPayload(raw) {
     if (!isObj(raw)) return { ok: false, error: "Received an unreadable plan response." };
-    if (raw.ok === false) {
-      const msg = extractErrorFromObject(raw, 0) || "Plan query did not complete.";
-      return { ok: false, error: msg };
-    }
     if (Array.isArray(raw.receipts)) {
       for (let i = 0; i < raw.receipts.length; i += 1) {
         const r = raw.receipts[i];
         if (!isObj(r)) continue;
         if (r.failed === true) {
-          const rMsg = isObj(r.result) ? extractErrorFromObject(r.result, 0) : "";
-          return { ok: false, error: rMsg || "A plan query failed." };
+          let rMsg = "";
+          if (isObj(r.result)) rMsg = extractErrorFromObject(r.result, 0);
+          else if (typeof r.result === "string") rMsg = plainErrorText(r.result, 0);
+          if (rMsg && !isBoilerplateStopMessage(rMsg)) {
+            return { ok: false, error: rMsg };
+          }
+          const topMsg = extractErrorFromObject(raw, 0);
+          return { ok: false, error: (topMsg && !isBoilerplateStopMessage(topMsg)) ? topMsg : "A plan query failed." };
         }
       }
-      if (isPlanStatus(raw.value)) return { ok: true, kind: "plan_status", data: raw.value };
-      if (isPlanGet(raw.value)) return { ok: true, kind: "plan_get", data: raw.value };
-      for (let j = raw.receipts.length - 1; j >= 0; j -= 1) {
-        const rec = raw.receipts[j];
-        if (!isObj(rec)) continue;
-        if (rec.operation === "plan_status" && isPlanStatus(rec.result)) {
-          return { ok: true, kind: "plan_status", data: rec.result };
-        }
-        if (rec.operation === "plan_get" && isPlanGet(rec.result)) {
-          return { ok: true, kind: "plan_get", data: rec.result };
+      if (raw.ok !== false) {
+        if (isPlanStatus(raw.value)) return { ok: true, kind: "plan_status", data: raw.value };
+        if (isPlanGet(raw.value)) return { ok: true, kind: "plan_get", data: raw.value };
+        for (let j = raw.receipts.length - 1; j >= 0; j -= 1) {
+          const rec = raw.receipts[j];
+          if (!isObj(rec)) continue;
+          if (rec.operation === "plan_status" && isPlanStatus(rec.result)) {
+            return { ok: true, kind: "plan_status", data: rec.result };
+          }
+          if (rec.operation === "plan_get" && isPlanGet(rec.result)) {
+            return { ok: true, kind: "plan_get", data: rec.result };
+          }
         }
       }
+    }
+    if (raw.ok === false) {
+      const msg = extractErrorFromObject(raw, 0) || "Plan query did not complete.";
+      return { ok: false, error: msg };
     }
     const statusCand = raw.plan_status || raw.plan || (isObj(raw.value) && (raw.value.plan_status || raw.value.plan));
     if (isPlanStatus(statusCand)) return { ok: true, kind: "plan_status", data: statusCand };
@@ -744,7 +818,7 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
         : "Plan request returned an error.";
       const err = new Error(rawMsg);
       if (isObj(msg.error) && typeof msg.error.code === "number") err.code = msg.error.code;
-      if (!job.suppressNotice && !isExecuteFallbackError(err)) {
+      if (!job.suppressNotice) {
         showNotice(formatNoticeError(rawMsg));
       }
       job.reject(err);
@@ -755,7 +829,7 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
     if (!parsed.ok) {
       const err = new Error(parsed.error);
       if (parsed.code !== undefined) err.code = parsed.code;
-      if (!job.suppressNotice && !isExecuteFallbackError(err)) {
+      if (!job.suppressNotice) {
         showNotice(formatNoticeError(parsed.error));
       }
       job.reject(err);
@@ -766,6 +840,14 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
 
   function buildExecuteSource(opName, cleanArgs) {
     return "return magistr.call('" + opName + "', " + JSON.stringify(cleanArgs) + ");";
+  }
+
+  function callViaExecute(opName, cleanArgs, options) {
+    return callServerTool("execute", { source: buildExecuteSource(opName, cleanArgs) }, options)
+      .then(function (parsed) {
+        clearNotice();
+        return parsed.data;
+      });
   }
 
   function callPlanTool(opName, args, opts) {
@@ -783,28 +865,61 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
     const options = isObj(opts) ? opts : {};
 
     if (state.surface === "execute") {
-      return callServerTool("execute", { source: buildExecuteSource(opName, cleanArgs) }, options)
-        .then(function (parsed) {
-          clearNotice();
-          return parsed.data;
-        });
+      return callViaExecute(opName, cleanArgs, options);
+    }
+
+    if (state.surface === "direct") {
+      return callServerTool(opName, cleanArgs, {
+        priority: Boolean(options.priority),
+        suppressNotice: true
+      }).then(function (parsed) {
+        clearNotice();
+        return parsed.data;
+      }).catch(function (err) {
+        if (isUseExecuteError(err)) {
+          state.surface = "execute";
+          return callViaExecute(opName, cleanArgs, options);
+        }
+        if (!options.suppressNotice) showNotice(formatNoticeError(err.message));
+        throw err;
+      });
+    }
+
+    /*
+     * In auto mode, keep plan_status direct on first call without locking out execute:
+     * app-entrypoint hosts register plan_status directly while plan_get requires execute.
+     */
+    if (opName === "plan_get") {
+      return callViaExecute(opName, cleanArgs, {
+        priority: Boolean(options.priority),
+        suppressNotice: true
+      }).then(function (data) {
+        state.surface = "execute";
+        return data;
+      }).catch(function (err) {
+        if (isExecuteUnknownError(err)) {
+          state.surface = "direct";
+          return callServerTool(opName, cleanArgs, options)
+            .then(function (parsed) {
+              clearNotice();
+              return parsed.data;
+            });
+        }
+        if (!options.suppressNotice) showNotice(formatNoticeError(err.message));
+        throw err;
+      });
     }
 
     return callServerTool(opName, cleanArgs, {
       priority: Boolean(options.priority),
-      suppressNotice: state.surface === "auto" || Boolean(options.suppressNotice)
+      suppressNotice: true
     }).then(function (parsed) {
-      if (state.surface === "auto") state.surface = "direct";
       clearNotice();
       return parsed.data;
     }).catch(function (err) {
       if (isExecuteFallbackError(err)) {
         state.surface = "execute";
-        return callServerTool("execute", { source: buildExecuteSource(opName, cleanArgs) }, options)
-          .then(function (parsed) {
-            clearNotice();
-            return parsed.data;
-          });
+        return callViaExecute(opName, cleanArgs, options);
       }
       if (!options.suppressNotice) showNotice(formatNoticeError(err.message));
       throw err;

@@ -2833,7 +2833,10 @@ def build_plan_board_host_html(
         } else if (mode === "unified_fallback" && (name === "plan_status" || name === "plan_get")) {
           rpcError = { code: -32602, message: "Use execute to call discovered operations." };
         } else if (mode === "execute_fallback" && name === "plan_get") {
-          rpcError = { code: -32602, message: "Use execute to call discovered operations." };
+          result = {
+            isError: true,
+            content: [{ type: "text", text: JSON.stringify({ error: "tool not found" }) }]
+          };
         } else if (name === "execute") {
           if (mode === "direct") {
             rpcError = { code: -32602, message: "unknown tool 'execute'; expected a plan_* name" };
@@ -2845,22 +2848,52 @@ def build_plan_board_host_html(
             } else {
               const opName = m[1];
               const opArgs = JSON.parse(m[2]);
-              const out = runOp(opName, opArgs);
-              if (out.rpcError) {
-                rpcError = out.rpcError;
-              } else if (out.errorText) {
+              if (mode === "query_error_no_fallback" && opName === "plan_get") {
+                window.__harness.invokedOps.push(opName);
+                const errEnvelope = {
+                  ok: false,
+                  receipts: [
+                    {
+                      operation: opName,
+                      arguments: opArgs,
+                      result: {
+                        ok: false,
+                        error_kind: "invalid_args",
+                        message: "Task record could not be loaded."
+                      },
+                      failed: true
+                    }
+                  ],
+                  failure: {
+                    operation: opName,
+                    code: "operation_failed",
+                    message: "Stopped after this response. Earlier effects remain applied; do not replay the script."
+                  },
+                  automaticReplay: false
+                };
                 result = {
                   isError: true,
-                  content: [{ type: "text", text: JSON.stringify({ ok: false, failure: { operation: opName, code: "operation_failed", message: out.errorText } }) }]
+                  structuredContent: errEnvelope,
+                  content: [{ type: "text", text: JSON.stringify(errEnvelope) }]
                 };
               } else {
-                result = {
-                  structuredContent: {
-                    ok: true,
-                    receipts: [{ operation: opName, arguments: opArgs, result: out.payload, failed: false }],
-                    value: out.payload
-                  }
-                };
+                const out = runOp(opName, opArgs);
+                if (out.rpcError) {
+                  rpcError = out.rpcError;
+                } else if (out.errorText) {
+                  result = {
+                    isError: true,
+                    content: [{ type: "text", text: JSON.stringify({ ok: false, failure: { operation: opName, code: "operation_failed", message: out.errorText } }) }]
+                  };
+                } else {
+                  result = {
+                    structuredContent: {
+                      ok: true,
+                      receipts: [{ operation: opName, arguments: opArgs, result: out.payload, failed: false }],
+                      value: out.payload
+                    }
+                  };
+                }
               }
             }
           }
@@ -3361,11 +3394,19 @@ def run_plan_board_checks(capture_dir: Path | None, write_receipt: bool = True) 
         assert_frame_sandbox_and_readonly(p_fb, f_fb)
         p_fb.close()
 
-        # Exact unified_mcp::Service split: direct plan_status succeeds, plan_get returns "Use execute to call discovered operations."
+        # Exact unified_mcp::Service / Antigravity host split: direct plan_status works (even with toolInfo.tool.name = "plan_status"),
+        # while plan_get is unavailable directly ("tool not found") and routes straight through execute without touching direct plan_get.
         p_split = context.new_page()
         p_split.route("**/*", handle_route)
         p_split.on("pageerror", lambda err: page_errors.append(str(err)))
-        p_split.set_content(build_plan_board_host_html(view_html, tasks, mock_mode="execute_fallback"))
+        p_split.set_content(
+            build_plan_board_host_html(
+                view_html,
+                tasks,
+                mock_mode="execute_fallback",
+                init_tool_name="plan_status",
+            )
+        )
         p_split.wait_for_function("() => window.__harness.initializedAck && window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length >= 1")
         f_split = next(f for f in p_split.frames if f != p_split.main_frame)
         f_split.locator("#loading-dot").wait_for(state="hidden")
@@ -3377,25 +3418,88 @@ def run_plan_board_checks(capture_dir: Path | None, write_receipt: bool = True) 
         f_split.wait_for_function("() => document.getElementById('task-drawer').textContent.includes('Decision #12')")
         assert not f_split.locator("#notice-banner").is_visible()
         split_tool_names = p_split.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
-        assert split_tool_names[0] == "plan_status" and "execute" in split_tool_names, split_tool_names
+        assert (
+            split_tool_names[0] == "plan_status"
+            and "execute" in split_tool_names
+            and "plan_get" not in split_tool_names
+        ), split_tool_names
         assert_frame_sandbox_and_readonly(p_split, f_split)
         p_split.close()
 
-        # Real query error must NOT trigger execute fallback or get masked
+        # Real query error must NOT trigger fallback, get masked, or leak composition boilerplate
         p_err = context.new_page()
         p_err.route("**/*", handle_route)
         p_err.on("pageerror", lambda err: page_errors.append(str(err)))
-        p_err.set_content(build_plan_board_host_html(view_html, tasks, mock_mode="query_error_no_fallback"))
+        p_err.set_content(
+            build_plan_board_host_html(
+                view_html,
+                tasks,
+                mock_mode="query_error_no_fallback",
+                init_tool_name="plan_status",
+            )
+        )
         p_err.wait_for_function("() => window.__harness.initializedAck && window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length >= 1")
         f_err = next(f for f in p_err.frames if f != p_err.main_frame)
         f_err.locator("#loading-dot").wait_for(state="hidden")
         f_err.locator("[data-task-id='agy-plan-board']").click()
         f_err.locator("#notice-banner").wait_for(state="visible")
-        assert "Task record could not be loaded" in f_err.locator("#notice-message").inner_text()
+        err_notice = f_err.locator("#notice-message").inner_text()
+        assert "Task record could not be loaded" in err_notice, err_notice
+        for forbidden in ("Stopped after this response", "replay the script", "operation_failed", "{"):
+            assert forbidden not in err_notice, f"Leaked {forbidden!r} in plan-board notice: {err_notice}"
         err_tool_names = p_err.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
-        assert "execute" not in err_tool_names, f"Real query error was masked by execute fallback: {err_tool_names}"
+        assert (
+            err_tool_names[0] == "plan_status"
+            and "execute" in err_tool_names
+            and "plan_get" not in err_tool_names
+        ), f"Real query error triggered unexpected direct fallback: {err_tool_names}"
         assert_frame_sandbox_and_readonly(p_err, f_err)
         p_err.close()
+
+        # Real query error on explicit direct surface must NOT fall back to execute
+        p_err_dir = context.new_page()
+        p_err_dir.route("**/*", handle_route)
+        p_err_dir.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_err_dir.set_content(
+            build_plan_board_host_html(
+                view_html,
+                tasks,
+                mock_mode="query_error_no_fallback",
+                init_tool_name="plan_get",
+            )
+        )
+        p_err_dir.wait_for_function("() => window.__harness.initializedAck && window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length >= 1")
+        f_err_dir = next(f for f in p_err_dir.frames if f != p_err_dir.main_frame)
+        f_err_dir.locator("#loading-dot").wait_for(state="hidden")
+        f_err_dir.locator("[data-task-id='agy-plan-board']").click()
+        f_err_dir.locator("#notice-banner").wait_for(state="visible")
+        assert "Task record could not be loaded" in f_err_dir.locator("#notice-message").inner_text()
+        err_dir_names = p_err_dir.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
+        assert "execute" not in err_dir_names, f"Direct query error triggered execute fallback: {err_dir_names}"
+        assert_frame_sandbox_and_readonly(p_err_dir, f_err_dir)
+        p_err_dir.close()
+
+        # Explicit direct surface receiving host "tool not found" on plan_get must show the error notice (never swallow)
+        p_dir_missing = context.new_page()
+        p_dir_missing.route("**/*", handle_route)
+        p_dir_missing.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_dir_missing.set_content(
+            build_plan_board_host_html(
+                view_html,
+                tasks,
+                mock_mode="execute_fallback",
+                init_tool_name="plan_get",
+            )
+        )
+        p_dir_missing.wait_for_function("() => window.__harness.initializedAck && window.__harness.inFlight === 0 && window.__harness.planStatusCalls.length >= 1")
+        f_dir_missing = next(f for f in p_dir_missing.frames if f != p_dir_missing.main_frame)
+        f_dir_missing.locator("#loading-dot").wait_for(state="hidden")
+        f_dir_missing.locator("[data-task-id='agy-plan-board']").click()
+        f_dir_missing.locator("#notice-banner").wait_for(state="visible")
+        missing_notice = f_dir_missing.locator("#notice-message").inner_text()
+        assert "tool not found" in missing_notice.lower(), missing_notice
+        assert_frame_sandbox_and_readonly(p_dir_missing, f_dir_missing)
+        p_dir_missing.close()
         checks["dual_surface_execute_fallback"] = True
 
         # ── 7. 500-task paging (9 pages x 60), batched plan_get <= 20, maxInFlight <= 4, search responsiveness ──
@@ -4353,7 +4457,12 @@ def build_decision_graph_host_html(
             content: [{ type: "text", text: JSON.stringify({ error_kind: "note_not_found", message: "No note #999 found." }) }]
           };
         } else if (name === "execute") {
-          if (mode === "direct" || mode === "query_error_no_fallback") {
+          if (mode === "direct_tool_not_found" || mode === "execute_tool_not_found") {
+            result = {
+              isError: true,
+              content: [{ type: "text", text: JSON.stringify({ error: "tool not found" }) }]
+            };
+          } else if (mode === "direct" || mode === "query_error_no_fallback") {
             rpcError = { code: -32602, message: "unknown tool 'execute'; expected a decision_*, run_*, plan_*, or request_* name" };
           } else {
             const src = typeof args.source === "string" ? args.source : "";
@@ -5109,6 +5218,59 @@ def run_decision_graph_checks(capture_dir: Path | None, write_receipt: bool = Tr
         )
         assert_decision_graph_sandbox_and_readonly(p_exec_err, f_exec_err)
         p_exec_err.close()
+
+        # 6d. init_tool_name='plan_status' must NOT lock surface to 'direct' (routes decision_log & plan_get via execute)
+        p_plan_entry = context.new_page()
+        p_plan_entry.route("**/*", handle_route)
+        p_plan_entry.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_plan_entry.set_content(
+            build_decision_graph_host_html(
+                view_html, fixture, mock_mode="execute", init_tool_name="plan_status"
+            )
+        )
+        p_plan_entry.wait_for_function("() => window.__harness && window.__harness.inFlight === 0 && window.__harness.decisionLogCalls.length >= 1 && window.__harness.planGetCalls.length >= 2")
+        f_plan_entry = next(f for f in p_plan_entry.frames if f != p_plan_entry.main_frame)
+        f_plan_entry.locator("#loading-dot").wait_for(state="hidden")
+        assert f_plan_entry.locator("#count-notes").inner_text() == "14"
+        assert f_plan_entry.locator("#notice-banner").is_hidden()
+        plan_entry_names = p_plan_entry.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
+        assert plan_entry_names and all(n == "execute" for n in plan_entry_names), plan_entry_names
+        assert_decision_graph_sandbox_and_readonly(p_plan_entry, f_plan_entry)
+        p_plan_entry.close()
+
+        # 6e. Host {"error": "tool not found"} on execute triggers auto -> direct fallback quietly
+        p_tnf = context.new_page()
+        p_tnf.route("**/*", handle_route)
+        p_tnf.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_tnf.set_content(build_decision_graph_host_html(view_html, fixture, mock_mode="direct_tool_not_found"))
+        p_tnf.wait_for_function("() => window.__harness && window.__harness.inFlight === 0 && window.__harness.decisionLogCalls.length >= 1 && window.__harness.planGetCalls.length >= 2")
+        f_tnf = next(f for f in p_tnf.frames if f != p_tnf.main_frame)
+        f_tnf.locator("#loading-dot").wait_for(state="hidden")
+        assert f_tnf.locator("#count-notes").inner_text() == "14"
+        assert f_tnf.locator("#notice-banner").is_hidden()
+        tnf_names = p_tnf.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
+        assert tnf_names[0] == "execute" and tnf_names.count("execute") == 1 and "decision_log" in tnf_names, tnf_names
+        assert_decision_graph_sandbox_and_readonly(p_tnf, f_tnf)
+        p_tnf.close()
+
+        # 6f. Explicit execute surface receiving {"error": "tool not found"} extracts string error cleanly and never falls back to direct
+        p_exec_tnf = context.new_page()
+        p_exec_tnf.route("**/*", handle_route)
+        p_exec_tnf.on("pageerror", lambda err: page_errors.append(str(err)))
+        p_exec_tnf.set_content(
+            build_decision_graph_host_html(
+                view_html, fixture, mock_mode="execute_tool_not_found", init_tool_name="context"
+            )
+        )
+        p_exec_tnf.wait_for_function("() => window.__harness && window.__harness.initializedAck && window.__harness.inFlight === 0 && window.__harness.toolCalls.length >= 1")
+        f_exec_tnf = next(f for f in p_exec_tnf.frames if f != p_exec_tnf.main_frame)
+        f_exec_tnf.locator("#notice-banner").wait_for(state="visible")
+        exec_tnf_notice = f_exec_tnf.locator("#notice-message").inner_text()
+        assert "tool not found" in exec_tnf_notice.lower() and "{" not in exec_tnf_notice, exec_tnf_notice
+        exec_tnf_names = p_exec_tnf.evaluate("() => window.__harness.toolCalls.map((c) => c.params && c.params.name)")
+        assert exec_tnf_names and all(n == "execute" for n in exec_tnf_names), exec_tnf_names
+        assert_decision_graph_sandbox_and_readonly(p_exec_tnf, f_exec_tnf)
+        p_exec_tnf.close()
         checks["decision_graph_dual_surface_fallback"] = True
 
         # 7. 1,000-note scale log + virtualization + keyboard navigation

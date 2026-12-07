@@ -532,7 +532,7 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
 
   function setSurfaceFromToolName(name) {
     if (name === "context" || name === "execute") state.surface = "execute";
-    else if (name === "magistr_context" || name === "plan_status" || name === "plan_get") state.surface = "direct";
+    else if (name === "magistr_context" || name === "plan_get") state.surface = "direct";
   }
 
   function isExecuteUnknownError(errOrMsg) {
@@ -553,7 +553,8 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
     return lower.indexOf("unknown tool") !== -1 ||
       lower.indexOf("unknown operation") !== -1 ||
       lower.indexOf("unknown method") !== -1 ||
-      lower.indexOf("method not found") !== -1;
+      lower.indexOf("method not found") !== -1 ||
+      lower.indexOf("tool not found") !== -1;
   }
 
   function isUseExecuteError(errOrMsg) {
@@ -663,6 +664,9 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
     if (isObj(obj.error)) {
       const em = plainErrorText(obj.error.message, d);
       if (em) return em;
+    } else if (typeof obj.error === "string") {
+      const es = plainErrorText(obj.error, d);
+      if (es) return es;
     }
     if (Array.isArray(obj.content)) {
       for (let i = 0; i < obj.content.length; i += 1) {
@@ -944,7 +948,7 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
         : "Decision request returned an error.";
       const err = new Error(rawMsg);
       if (isObj(msg.error) && typeof msg.error.code === "number") err.code = msg.error.code;
-      if (!job.suppressNotice && !isExecuteUnknownError(err) && !isUseExecuteError(err)) {
+      if (!job.suppressNotice) {
         showNotice(formatNoticeError(rawMsg));
       }
       job.reject(err);
@@ -955,7 +959,7 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
     if (!parsed.ok) {
       const err = new Error(parsed.error);
       if (parsed.code !== undefined) err.code = parsed.code;
-      if (!job.suppressNotice && !isExecuteUnknownError(err) && !isUseExecuteError(err)) {
+      if (!job.suppressNotice) {
         showNotice(formatNoticeError(parsed.error));
       }
       job.reject(err);
@@ -966,6 +970,14 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
 
   function buildExecuteSource(opName, cleanArgs) {
     return "return magistr.call('" + opName + "', " + JSON.stringify(cleanArgs) + ");";
+  }
+
+  function callViaExecute(opName, cleanArgs, options) {
+    return callServerTool("execute", { source: buildExecuteSource(opName, cleanArgs) }, options)
+      .then(function (parsed) {
+        clearNotice();
+        return parsed.data;
+      });
   }
 
   function callDecisionOrPlan(opName, args, opts) {
@@ -982,33 +994,33 @@ html,body{margin:0;padding:0;min-height:100%;background:var(--color-background-p
     }
     const options = isObj(opts) ? opts : {};
 
+    if (state.surface === "execute") {
+      return callViaExecute(opName, cleanArgs, options);
+    }
+
     if (state.surface === "direct") {
       return callServerTool(opName, cleanArgs, {
         priority: Boolean(options.priority),
-        suppressNotice: Boolean(options.suppressNotice)
+        suppressNotice: true
       }).then(function (parsed) {
         clearNotice();
         return parsed.data;
       }).catch(function (err) {
         if (isUseExecuteError(err)) {
           state.surface = "execute";
-          return callServerTool("execute", { source: buildExecuteSource(opName, cleanArgs) }, options)
-            .then(function (parsed) {
-              clearNotice();
-              return parsed.data;
-            });
+          return callViaExecute(opName, cleanArgs, options);
         }
+        if (!options.suppressNotice) showNotice(formatNoticeError(err.message));
         throw err;
       });
     }
 
-    return callServerTool("execute", { source: buildExecuteSource(opName, cleanArgs) }, {
+    return callViaExecute(opName, cleanArgs, {
       priority: Boolean(options.priority),
-      suppressNotice: state.surface === "auto" || Boolean(options.suppressNotice)
-    }).then(function (parsed) {
-      if (state.surface === "auto") state.surface = "execute";
-      clearNotice();
-      return parsed.data;
+      suppressNotice: true
+    }).then(function (data) {
+      state.surface = "execute";
+      return data;
     }).catch(function (err) {
       if (isExecuteUnknownError(err)) {
         state.surface = "direct";
