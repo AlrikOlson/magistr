@@ -95,17 +95,55 @@ pub(crate) fn evaluate(event: GuardEvent, input: &GuardInput) -> GuardVerdict {
     }
 }
 
+/// Whether deciding `event` reads the work records. Only a `git commit`, a
+/// write under the frozen tree and a Stop that has not already continued
+/// once do; every other event is decided from the hook and the project's
+/// files alone, so records that cannot be read never hold it.
+pub(crate) fn needs_work_records(event: GuardEvent, input: &GuardInput) -> bool {
+    match event {
+        GuardEvent::Stop => !input.stop_hook_active,
+        GuardEvent::Commit => input.command.as_deref().is_some_and(is_git_commit),
+        GuardEvent::Write => frozen_write(input).is_some(),
+        GuardEvent::Turn | GuardEvent::Read => false,
+    }
+}
+
+/// The verdict when the records `event` needs cannot be read, for example
+/// while a new binary waits for the server that owns the store to restart
+/// and upgrade it. A commit or a frozen-tree write stays refused, because
+/// its gate cannot be checked. A Stop goes through and says so: it only
+/// reminds about an unfinished plan item, and refusing it would hold the
+/// agent until someone else restores the records.
+pub(crate) fn unreadable_records(event: GuardEvent, error: &str) -> GuardVerdict {
+    let reason = format!("Work records could not be read: {error}");
+    match event {
+        GuardEvent::Stop => {
+            GuardVerdict::Allow(Some(format!("{reason} The plan item was not checked.")))
+        }
+        GuardEvent::Commit | GuardEvent::Write | GuardEvent::Turn | GuardEvent::Read => {
+            GuardVerdict::Block(reason)
+        }
+    }
+}
+
+/// The frozen tree and the path of a write that lands under it.
+fn frozen_write(input: &GuardInput) -> Option<(&FrozenTree, &str)> {
+    let (Some(frozen), Some(path)) = (&input.frozen, &input.write_path) else {
+        return None;
+    };
+    Path::new(path)
+        .starts_with(&frozen.path)
+        .then_some((frozen, path.as_str()))
+}
+
 /// Write: a file under the frozen tree is only writable while a defined or
 /// active run goal's scope carries one of the tree's unlock words.
 /// Everything else — no frozen tree, a path outside it, a hook without a
 /// path — passes untouched.
 fn evaluate_write(input: &GuardInput) -> GuardVerdict {
-    let (Some(frozen), Some(path)) = (&input.frozen, &input.write_path) else {
+    let Some((frozen, path)) = frozen_write(input) else {
         return GuardVerdict::Allow(None);
     };
-    if !Path::new(path).starts_with(&frozen.path) {
-        return GuardVerdict::Allow(None);
-    }
     let in_flight = matches!(input.goal_status.as_deref(), Some("open" | "active"));
     let scope = input
         .goal_scope

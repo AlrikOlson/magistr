@@ -2,10 +2,11 @@
 //! guard behind the scaffolded `.claude/hooks/magistr-guard.sh`.
 //!
 //! For `stop`, `commit`, and `write`, reads the hook's JSON on stdin (only when
-//! stdin is not a terminal), the run/plan state through the in-process magistr
-//! engines, the project's frozen-tree declaration
+//! stdin is not a terminal), the project's frozen-tree declaration
 //! (`.magistr/legacy-gui-ratchet.json`) and whether `.mcp.json` declares
-//! magistr, then exits 2 with the reason on stderr to block the event.
+//! magistr, then the run/plan state through the in-process magistr engines
+//! only when the decision depends on it, and exits 2 with the reason on
+//! stderr to block the event.
 //! For `turn` and `read`, runs non-blocking outside-change observation and
 //! external read recording against the workspace/workflow owners, each under
 //! its own time limit for the whole command: an owner that does not answer is
@@ -16,7 +17,10 @@ use std::path::{Component, Path, PathBuf};
 
 use color_eyre::eyre;
 
-use super::guard_decision::{CheckSummary, FrozenTree, GuardInput, GuardVerdict, evaluate};
+use super::guard_decision::{
+    CheckSummary, FrozenTree, GuardInput, GuardVerdict, evaluate, needs_work_records,
+    unreadable_records,
+};
 use super::guard_delivery::{self, TimeLimit};
 use crate::cli::GuardEvent;
 
@@ -69,33 +73,32 @@ pub async fn cmd_guard(event: GuardEvent, dir: &Path) -> eyre::Result<()> {
     input.workspace = workspace_declared(&dir);
     input.project_dir = Some(dir.clone());
 
-    match crate::plan::open_native_reader(&dir) {
-        Ok(Some(engines)) => {
-            if let Err(error) = read_engine_state(&mut input, &engines) {
+    if needs_work_records(event, &input) {
+        match crate::plan::open_native_reader(&dir) {
+            Ok(Some(engines)) => {
+                if let Err(error) = read_engine_state(&mut input, &engines) {
+                    return conclude(event, unreadable_records(event, &error));
+                }
+            }
+            Err(error) => {
+                return conclude(event, unreadable_records(event, &error.to_string()));
+            }
+            Ok(None) => {
                 eprintln!(
-                    "magistr guard ({}): Work records could not be read: {error}",
-                    event.hook_name()
+                    "magistr guard: {} does not use the magistr plan backend; allowing",
+                    dir.display()
                 );
-                std::process::exit(BLOCK_EXIT_CODE);
+                return Ok(());
             }
         }
-        Err(error) => {
-            eprintln!(
-                "magistr guard ({}): Work records could not be opened: {error}",
-                event.hook_name()
-            );
-            std::process::exit(BLOCK_EXIT_CODE);
-        }
-        Ok(None) => {
-            eprintln!(
-                "magistr guard: {} does not use the magistr plan backend; allowing",
-                dir.display()
-            );
-            return Ok(());
-        }
     }
+    conclude(event, evaluate(event, &input))
+}
 
-    match evaluate(event, &input) {
+/// Act on `verdict`: an allowed event returns, with its note on stderr; a
+/// blocked one exits with [`BLOCK_EXIT_CODE`] and the reason on stderr.
+fn conclude(event: GuardEvent, verdict: GuardVerdict) -> eyre::Result<()> {
+    match verdict {
         GuardVerdict::Allow(note) => {
             if let Some(note) = note {
                 eprintln!("magistr guard: {note}");

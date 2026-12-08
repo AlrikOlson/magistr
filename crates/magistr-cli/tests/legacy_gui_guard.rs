@@ -107,7 +107,57 @@ impl Project {
         )
     }
 
+    /// `magistr guard <event> <root>` with `hook` on stdin.
+    fn guard_event(&self, event: &str, hook: &serde_json::Value) -> Output {
+        self.run_hook(
+            magistr_command::magistr_command()
+                .args(["guard", event])
+                .arg(&self.root),
+            &hook.to_string(),
+        )
+    }
+
+    /// Mark every saved run document as written by the previous run-store
+    /// version, the state between installing a new binary and restarting
+    /// the server that owns the store: readers refuse it until the owner
+    /// upgrades it. Only the leading version is read for that decision.
+    fn age_run_documents(&self) {
+        let current = format!(
+            "\"schema_version\":{}",
+            magistr_workflow::run::persistence::Persistence::CURRENT_VERSION
+        );
+        let older = format!(
+            "\"schema_version\":{}",
+            magistr_workflow::run::persistence::Persistence::CURRENT_VERSION - 1
+        );
+        let mut aged = 0;
+        let mut pending = vec![self.data_dir.join("run")];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read run store") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("read document");
+                if path.extension().is_some_and(|ext| ext == "json") && text.contains(&current) {
+                    std::fs::write(&path, text.replacen(&current, &older, 1)).expect("age");
+                    aged += 1;
+                }
+            }
+        }
+        assert!(
+            aged > 0,
+            "no run document under {}",
+            self.data_dir.display()
+        );
+    }
+
     fn run(&self, cmd: &mut Command, rel: &str) -> Output {
+        self.run_hook(cmd, &self.hook_json(rel))
+    }
+
+    fn run_hook(&self, cmd: &mut Command, hook: &str) -> Output {
         use std::io::Write as _;
         let mut child = cmd
             .env("MAGISTR_WORKFLOW_DATA_DIR", &self.data_dir)
@@ -121,10 +171,55 @@ impl Project {
             .stdin
             .take()
             .expect("stdin")
-            .write_all(self.hook_json(rel).as_bytes())
+            .write_all(hook.as_bytes())
             .expect("write stdin");
         child.wait_with_output().expect("wait")
     }
+}
+
+fn bash(command: &str) -> serde_json::Value {
+    serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": command}
+    })
+}
+
+/// A store waiting for its one-time upgrade cannot be read until the server
+/// that owns it restarts. Only the decisions that read the records may wait
+/// for that: everything else goes through, and Stop says why it did not
+/// check, so a session is never held while it waits.
+#[test]
+fn a_store_waiting_for_its_upgrade_holds_only_the_decisions_that_read_it() {
+    let project = Project::new(true);
+    project.set_goal("task:unrelated");
+    project.age_run_documents();
+
+    let other = project.guard_event("commit", &bash("git log -1"));
+    assert_eq!(other.status.code(), Some(0), "{}", stderr(&other));
+    let outside = project.guard("src/main.rs");
+    assert_eq!(outside.status.code(), Some(0), "{}", stderr(&outside));
+
+    let commit = project.guard_event("commit", &bash("git commit -m work"));
+    assert_eq!(commit.status.code(), Some(2), "{}", stderr(&commit));
+    assert!(
+        stderr(&commit).contains("could not be read"),
+        "{}",
+        stderr(&commit)
+    );
+    let frozen = project.guard("crates/magistr-gui/src/App.svelte");
+    assert_eq!(frozen.status.code(), Some(2), "{}", stderr(&frozen));
+
+    let stop = project.guard_event(
+        "stop",
+        &serde_json::json!({"hook_event_name": "Stop", "stop_hook_active": false}),
+    );
+    assert_eq!(stop.status.code(), Some(0), "{}", stderr(&stop));
+    assert!(
+        stderr(&stop).contains("could not be read"),
+        "{}",
+        stderr(&stop)
+    );
 }
 
 #[test]

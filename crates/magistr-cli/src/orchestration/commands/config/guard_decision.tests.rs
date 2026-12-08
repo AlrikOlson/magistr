@@ -566,3 +566,74 @@ fn turn_and_read_events_always_allow_even_with_failing_checks_or_frozen_paths() 
         GuardVerdict::Allow(None)
     );
 }
+
+// ── Which decisions read the work records ───────────────────────────
+
+fn bash(command: &str) -> GuardInput {
+    GuardInput {
+        command: Some(command.into()),
+        ..GuardInput::default()
+    }
+}
+
+#[test]
+fn only_a_git_commit_among_bash_commands_reads_the_records() {
+    assert!(needs_work_records(
+        GuardEvent::Commit,
+        &bash("cargo fmt && git commit -m work")
+    ));
+    for command in ["echo ok", "git log -1", "rg needle src"] {
+        assert!(
+            !needs_work_records(GuardEvent::Commit, &bash(command)),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn only_a_write_under_the_frozen_tree_reads_the_records() {
+    let under = write_input("crates/magistr-gui/src/App.svelte", None, None);
+    assert!(needs_work_records(GuardEvent::Write, &under));
+    let outside = write_input("crates/magistr-gui-native/src/lib.rs", None, None);
+    assert!(!needs_work_records(GuardEvent::Write, &outside));
+    assert!(!needs_work_records(
+        GuardEvent::Write,
+        &GuardInput::default()
+    ));
+}
+
+#[test]
+fn a_stop_reads_the_records_once_and_delivery_events_never() {
+    assert!(needs_work_records(GuardEvent::Stop, &GuardInput::default()));
+    let again = GuardInput {
+        stop_hook_active: true,
+        ..GuardInput::default()
+    };
+    assert!(!needs_work_records(GuardEvent::Stop, &again));
+    assert!(!needs_work_records(
+        GuardEvent::Turn,
+        &GuardInput::default()
+    ));
+    assert!(!needs_work_records(
+        GuardEvent::Read,
+        &GuardInput::default()
+    ));
+}
+
+#[test]
+fn unreadable_records_hold_a_gate_but_let_a_stop_through_with_the_reason() {
+    let error = "Saved work is waiting for a one-time upgrade.";
+    for gate in [GuardEvent::Commit, GuardEvent::Write] {
+        match unreadable_records(gate, error) {
+            GuardVerdict::Block(reason) => assert!(reason.contains(error), "{reason}"),
+            other => panic!("expected Block, got {other:?}"),
+        }
+    }
+    match unreadable_records(GuardEvent::Stop, error) {
+        GuardVerdict::Allow(Some(note)) => {
+            assert!(note.contains(error), "{note}");
+            assert!(note.contains("not checked"), "{note}");
+        }
+        other => panic!("expected Allow with a note, got {other:?}"),
+    }
+}
