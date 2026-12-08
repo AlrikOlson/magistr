@@ -7,7 +7,9 @@
 //! (`.magistr/legacy-gui-ratchet.json`) and whether `.mcp.json` declares
 //! magistr, then exits 2 with the reason on stderr to block the event.
 //! For `turn` and `read`, runs non-blocking outside-change observation and
-//! external read recording against the workspace/workflow owners.
+//! external read recording against the workspace/workflow owners, each under
+//! its own time limit for the whole command: an owner that does not answer is
+//! skipped, never waited for until Claude Code's hook timeout.
 
 use std::io::{IsTerminal, Read};
 use std::path::{Component, Path, PathBuf};
@@ -15,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use color_eyre::eyre;
 
 use super::guard_decision::{CheckSummary, FrozenTree, GuardInput, GuardVerdict, evaluate};
-use super::guard_delivery;
+use super::guard_delivery::{self, TimeLimit};
 use crate::cli::GuardEvent;
 
 /// Exit code Claude Code reads as "block this event; stderr carries the reason".
@@ -35,6 +37,7 @@ const MCP_FILE: &str = ".mcp.json";
 const MAGISTR_WORKSPACE_SERVER: &str = "magistr";
 
 pub async fn cmd_guard(event: GuardEvent, dir: &Path) -> eyre::Result<()> {
+    let limit = delivery_time_limit(event);
     let given_dir = dir.to_path_buf();
     let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     if dir.is_dir() {
@@ -43,16 +46,18 @@ pub async fn cmd_guard(event: GuardEvent, dir: &Path) -> eyre::Result<()> {
         let _ = crate::scaffold::project_upgrade::ProjectUpgrade::apply(&dir);
     }
     let hook = read_hook_input();
-    match event {
-        GuardEvent::Turn => {
-            guard_delivery::handle_turn(&dir).await;
+    match (event, &limit) {
+        (GuardEvent::Turn, Some(limit)) => {
+            guard_delivery::handle_turn(&dir, limit).await;
             return Ok(());
         }
-        GuardEvent::Read => {
+        (GuardEvent::Read, Some(limit)) => {
             guard_delivery::handle_read(&dir, &given_dir, &hook).await;
+            // Nothing is printed for a read; settling only stops the limit.
+            let _ = limit.settle();
             return Ok(());
         }
-        GuardEvent::Stop | GuardEvent::Commit | GuardEvent::Write => {}
+        _ => {}
     }
 
     let mut input = hook_fields(&hook);
@@ -102,6 +107,27 @@ pub async fn cmd_guard(event: GuardEvent, dir: &Path) -> eyre::Result<()> {
             std::process::exit(BLOCK_EXIT_CODE)
         }
     }
+}
+
+/// Start the time limit of a delivery hook (`turn`, `read`); the gating
+/// events have none. These hooks only inform, so one that runs out of time
+/// allows the event: it says why on stderr and exits 0 from the limit's own
+/// thread, because the work it gives up on is still running in this process
+/// and a normal return would wait for it.
+fn delivery_time_limit(event: GuardEvent) -> Option<TimeLimit> {
+    let limit = match event {
+        GuardEvent::Turn => guard_delivery::TURN_TIME_LIMIT,
+        GuardEvent::Read => guard_delivery::READ_TIME_LIMIT,
+        GuardEvent::Stop | GuardEvent::Commit | GuardEvent::Write => return None,
+    };
+    Some(TimeLimit::start(limit, move || {
+        eprintln!(
+            "magistr guard ({}): Magistr did not answer within {} seconds; skipped for this event",
+            event.hook_name(),
+            limit.as_secs()
+        );
+        std::process::exit(0);
+    }))
 }
 
 /// The hook JSON Claude Code pipes in, or `Null` when stdin is a terminal or

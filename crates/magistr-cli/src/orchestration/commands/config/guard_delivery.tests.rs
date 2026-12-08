@@ -448,3 +448,64 @@ fn guard_turn_observes_outside_changes_reconciles_workflow_and_is_quiet_afterwar
         .expect("workspace lock released cleanly");
     rt.block_on(ws.shutdown()).unwrap();
 }
+
+#[test]
+fn time_limit_runs_its_action_once_and_withholds_output_when_nothing_settles_it() {
+    let (expired, expiry) = std::sync::mpsc::channel();
+    let limit = TimeLimit::start(Duration::from_millis(30), move || {
+        let _ = expired.send(());
+    });
+
+    // The hook's own thread is still busy, as it is while it blocks on an
+    // owner that does not answer.
+    expiry
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the limit ran its action");
+    assert!(!limit.settle(), "a hook past its limit prints nothing");
+    assert!(
+        expiry.recv_timeout(Duration::from_secs(30)).is_err(),
+        "the action runs once"
+    );
+}
+
+#[test]
+fn settled_time_limit_never_runs_its_action() {
+    let (expired, expiry) = std::sync::mpsc::channel();
+    let limit = TimeLimit::start(Duration::from_millis(30), move || {
+        let _ = expired.send(());
+    });
+
+    assert!(limit.settle(), "a hook inside its limit owns its output");
+    assert!(!limit.settle(), "the outcome is claimed once");
+    // The counting thread drops the unused action when the limit passes.
+    assert!(expiry.recv_timeout(Duration::from_secs(30)).is_err());
+}
+
+#[test]
+fn delivery_time_limits_leave_room_inside_the_scaffolded_hook_timeout() {
+    // Process start, the configuration upgrade and reading stdin happen
+    // before the limit starts counting.
+    let startup = Duration::from_secs(3);
+    let settings = include_str!("../../../../templates/settings.json.tmpl");
+    for (event, limit) in [("turn", TURN_TIME_LIMIT), ("read", READ_TIME_LIMIT)] {
+        let command = format!("magistr-guard.sh {event}\"");
+        let after_command = settings
+            .split(&command)
+            .nth(1)
+            .unwrap_or_else(|| panic!("the {event} hook is scaffolded"));
+        let hook_timeout: u64 = after_command
+            .split("\"timeout\":")
+            .nth(1)
+            .and_then(|rest| {
+                rest.trim_start()
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()
+            })
+            .and_then(|digits| digits.parse().ok())
+            .unwrap_or_else(|| panic!("the {event} hook declares a timeout"));
+        assert!(
+            limit + startup <= Duration::from_secs(hook_timeout),
+            "guard {event} waits {limit:?} but Claude Code stops the hook after {hook_timeout} s"
+        );
+    }
+}

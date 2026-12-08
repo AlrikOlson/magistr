@@ -35,8 +35,10 @@ priority = 100
 
 # Real servers and cold Wasmtime workers consume the host CPUs. Reserve that
 # capacity instead of oversubscribing the machine or extending reply deadlines.
+# The delivery hooks in agent_delivery also run under their own fixed time
+# limits, so a starved run prints nothing instead of failing slowly.
 [[profile.default.overrides]]
-filter = 'binary(mcp_project_owner) | binary(project_upgrade_integration) | binary(reinit_integration) | test(=init_from_preset)'
+filter = 'binary(mcp_project_owner) | binary(project_upgrade_integration) | binary(reinit_integration) | binary(agent_delivery) | test(=init_from_preset)'
 threads-required = "num-cpus"
 priority = 80
 

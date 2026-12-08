@@ -2,6 +2,9 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use magistr_engine::native::ProjectLocation;
 use magistr_workflow::run::domain::follow_up::StepFollowUp;
@@ -32,6 +35,54 @@ pub(crate) struct ExternalReadPayload {
 pub(crate) struct TurnStepContext {
     pub(crate) preferred_session_id: Option<String>,
     pub(crate) active_owner: Option<String>,
+}
+
+/// How long `magistr guard turn` may run. The scaffolded hook gives the whole
+/// command 15 seconds, after which Claude Code discards its output and reports
+/// a hook timeout. An owner that is busy or stuck must cost a prompt less
+/// than that.
+pub(super) const TURN_TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long `magistr guard read` may run. It runs after every built-in
+/// `Read`, so it gives up sooner than the per-prompt hook.
+pub(super) const READ_TIME_LIMIT: Duration = Duration::from_secs(3);
+
+/// The time limit of one delivery hook. It covers the whole command, not one
+/// request: the configuration upgrade, the work-record read and the owner
+/// calls all count, including the parts that block a thread, so it is kept on
+/// a thread of its own instead of the async runtime's timer.
+pub(super) struct TimeLimit {
+    settled: Arc<AtomicBool>,
+}
+
+impl TimeLimit {
+    /// Start counting. If `limit` passes before [`Self::settle`], `on_expiry`
+    /// runs once; a hook passes an action that ends the process, because the
+    /// work it gives up on is still running. Without a thread to count on
+    /// there is no limit and the hook runs as long as its work takes.
+    pub(super) fn start(limit: Duration, on_expiry: impl FnOnce() + Send + 'static) -> Self {
+        let settled = Arc::new(AtomicBool::new(false));
+        let expiry = Arc::clone(&settled);
+        let counting = std::thread::Builder::new()
+            .name("magistr-guard-limit".into())
+            .spawn(move || {
+                std::thread::sleep(limit);
+                if !expiry.swap(true, Ordering::AcqRel) {
+                    on_expiry();
+                }
+            });
+        if let Err(error) = counting {
+            tracing::debug!(%error, "guard time limit could not start");
+        }
+        Self { settled }
+    }
+
+    /// Claim the outcome for the hook's own result. `false` means the limit
+    /// passed first and its action is already running: print nothing.
+    #[must_use]
+    pub(super) fn settle(&self) -> bool {
+        !self.settled.swap(true, Ordering::AcqRel)
+    }
 }
 
 /// Handle `magistr guard read`: record a built-in Claude Code `Read` tool call
@@ -102,10 +153,13 @@ pub(crate) fn format_turn_hook_output(msg: &str) -> Value {
 
 /// Handle `magistr guard turn`: observe workspace changes made outside Magistr
 /// tools, reconcile any compatible active step, and print `UserPromptSubmit`
-/// context JSON on stdout when changes were found.
-pub(super) async fn handle_turn(dir: &Path) {
+/// context JSON on stdout when changes were found and `limit` has not passed.
+pub(super) async fn handle_turn(dir: &Path, limit: &TimeLimit) {
     let env_session = env_session_id();
-    if let Some(msg) = observe_turn(dir, env_session.as_deref()).await {
+    let message = observe_turn(dir, env_session.as_deref()).await;
+    if limit.settle()
+        && let Some(msg) = message
+    {
         println!("{}", format_turn_hook_output(&msg));
     }
 }
