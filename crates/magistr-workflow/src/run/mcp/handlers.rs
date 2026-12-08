@@ -8,13 +8,15 @@ use serde::Deserialize;
 use super::follow_up_args::{FollowUpAction, FollowUpArgs};
 use super::service::RunService;
 use super::step_result::StepResult;
-use crate::run::application::RunError;
+use crate::run::application::{FollowUpOnStep, RunError};
 use crate::run::domain::artifact::{Artifact, ArtifactType};
 use crate::run::domain::check::CheckType;
 use crate::run::domain::goal::VerificationMode;
 use crate::run::domain::progress::ProgressType;
 use crate::run::domain::step::StepType;
-use crate::run::output_schemas::follow_up_action_output::FollowUpActionOutput;
+use crate::run::output_schemas::follow_up_action_output::{
+    FollowUpActionOutput, FollowUpOnStepOutput,
+};
 
 impl RunService {
     pub(crate) fn make_tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
@@ -22,14 +24,6 @@ impl RunService {
     }
 
     fn handle_follow_up(&self, args: FollowUpArgs) -> Result<FollowUpActionOutput, RunError> {
-        let to_json = |item: crate::run::domain::follow_up::StepFollowUp| {
-            serde_json::to_value(item).map_err(|err| {
-                RunError::refused(
-                    "invalid_state",
-                    format!("Could not encode follow-up result: {err}"),
-                )
-            })
-        };
         match args.action {
             FollowUpAction::Dismiss => {
                 let reason = args
@@ -38,19 +32,17 @@ impl RunService {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| {
-                        RunError::invalid_args("A reason is required to dismiss a follow-up item.")
+                        RunError::invalid_args("A reason is required to dismiss follow-up items.")
                     })?;
-                let observed = self.use_cases.dismiss_follow_up(
-                    args.step_id.as_deref(),
-                    &args.path,
-                    reason,
-                )?;
+                let dismissed = self
+                    .use_cases
+                    .dismiss_follow_ups(args.step_id.as_deref(), &args.paths, reason)?
+                    .value;
                 Ok(FollowUpActionOutput {
                     action: "dismiss".to_owned(),
-                    step_id: observed.value.step_id,
                     to_step_id: None,
-                    decision_note: Some(observed.value.decision_note),
-                    follow_up: to_json(observed.value.follow_up)?,
+                    decision_note: Some(dismissed.decision_note),
+                    follow_ups: follow_ups_output(dismissed.follow_ups)?,
                 })
             }
             FollowUpAction::Handoff => {
@@ -61,37 +53,42 @@ impl RunService {
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| {
                         RunError::invalid_args(
-                            "A pending destination step id is required to hand off a follow-up item.",
+                            "A pending destination step id is required to hand off follow-up items.",
                         )
                     })?;
-                let observed = self.use_cases.handoff_follow_up(
-                    args.step_id.as_deref(),
-                    &args.path,
-                    to_step_id,
-                )?;
+                let handed = self
+                    .use_cases
+                    .handoff_follow_ups(args.step_id.as_deref(), &args.paths, to_step_id)?
+                    .value;
+                let on_destination = handed
+                    .follow_ups
+                    .into_iter()
+                    .map(|follow_up| FollowUpOnStep {
+                        step_id: handed.to_step_id.clone(),
+                        follow_up,
+                    })
+                    .collect();
                 Ok(FollowUpActionOutput {
                     action: "handoff".to_owned(),
-                    step_id: observed.value.from_step_id,
-                    to_step_id: Some(observed.value.to_step_id),
+                    to_step_id: Some(handed.to_step_id),
                     decision_note: None,
-                    follow_up: to_json(observed.value.follow_up)?,
+                    follow_ups: follow_ups_output(on_destination)?,
                 })
             }
             FollowUpAction::Reopen => {
-                let observed = self.use_cases.reopen_follow_up_with_step(
-                    args.step_id.as_deref(),
-                    &args.path,
-                    args.reason.as_deref(),
-                    None,
-                    None,
-                )?;
-                let (step_id, follow_up) = observed.value;
+                let reopened = self
+                    .use_cases
+                    .reopen_follow_ups(
+                        args.step_id.as_deref(),
+                        &args.paths,
+                        args.reason.as_deref(),
+                    )?
+                    .value;
                 Ok(FollowUpActionOutput {
                     action: "reopen".to_owned(),
-                    step_id,
                     to_step_id: None,
                     decision_note: None,
-                    follow_up: to_json(follow_up)?,
+                    follow_ups: follow_ups_output(reopened)?,
                 })
             }
             FollowUpAction::Unknown => Err(RunError::invalid_args(
@@ -99,6 +96,24 @@ impl RunService {
             )),
         }
     }
+}
+
+fn follow_ups_output(items: Vec<FollowUpOnStep>) -> Result<Vec<FollowUpOnStepOutput>, RunError> {
+    items
+        .into_iter()
+        .map(|item| {
+            let follow_up = serde_json::to_value(item.follow_up).map_err(|err| {
+                RunError::refused(
+                    "invalid_state",
+                    format!("Could not encode follow-up result: {err}"),
+                )
+            })?;
+            Ok(FollowUpOnStepOutput {
+                step_id: item.step_id,
+                follow_up,
+            })
+        })
+        .collect()
 }
 
 // ── Arg types ──────────────────────────────────────────────────────
@@ -653,7 +668,11 @@ impl RunService {
 
     #[tool(
         name = "run_follow_up",
-        description = "Handle a step follow-up: dismiss with a reason, hand off to a pending step, or reopen.\n\nInputs: action ('dismiss'|'handoff'|'reopen'), path, step_id?, reason? (required for dismiss), to_step_id? (required for handoff).\n\nReturns: {action, step_id, to_step_id?, decision_note?, follow_up}.",
+        description = "Handle step follow-ups: dismiss with a reason, hand off to a pending step, or reopen. One call handles every path named, all or none: a dismissal records one decision note for all of them.
+
+Inputs: action ('dismiss'|'handoff'|'reopen'), paths (one path or a list), step_id?, reason? (required for dismiss), to_step_id? (required for handoff).
+
+Returns: {action, to_step_id?, decision_note?, follow_ups: [{step_id, follow_up}]}.",
         annotations(
             title = "Handle follow-up",
             read_only_hint = false,

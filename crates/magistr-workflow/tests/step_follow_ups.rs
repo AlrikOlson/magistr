@@ -24,6 +24,10 @@ use magistr_workflow::run::domain::follow_up::{
 use magistr_workflow::run::domain::step::StepType;
 use magistr_workflow::run::engine::RunEngine;
 use magistr_workflow::run::persistence::{Persistence, PersistenceConfig};
+fn paths(items: &[&str]) -> Vec<String> {
+    items.iter().map(|path| (*path).to_owned()).collect()
+}
+
 use magistr_workflow::run::{
     DEFAULT_EDIT_FOLLOW_UP_MAX_BYTES, DEFAULT_EDIT_FOLLOW_UP_MAX_ITEMS, FollowUpCursor, RunService,
     format_edit_follow_ups, format_open_follow_up_count_line, format_outside_changes_message,
@@ -201,14 +205,14 @@ fn pass_required_check(run: &RunUseCases, step_id: &str) {
 }
 
 #[test]
-fn v7_json_without_follow_up_cursors_loads_and_cursors_survive_cycle_switch_and_reset() {
+fn current_json_without_follow_up_cursors_loads_and_cursors_survive_cycle_switch_and_reset() {
     let dir = tempfile::tempdir().unwrap();
     let persistence = Persistence::new(&PersistenceConfig {
         enabled: true,
         data_dir: dir.path().into(),
     });
-    let v7_legacy = json!({
-        "schema_version": 7,
+    let without_cursors = json!({
+        "schema_version": 8,
         "project_id": "proj",
         "goal": {
             "description": "Legacy goal",
@@ -240,7 +244,7 @@ fn v7_json_without_follow_up_cursors_loads_and_cursors_survive_cycle_switch_and_
     std::fs::create_dir_all(persistence.path_for("proj").parent().unwrap()).unwrap();
     std::fs::write(
         persistence.path_for("proj"),
-        serde_json::to_vec(&v7_legacy).unwrap(),
+        serde_json::to_vec(&without_cursors).unwrap(),
     )
     .unwrap();
 
@@ -253,7 +257,7 @@ fn v7_json_without_follow_up_cursors_loads_and_cursors_survive_cycle_switch_and_
         .apply_follow_up_sync(ApplyFollowUpSync {
             session_id: Some("session-a".into()),
             cursor: Some(FollowUpCursor {
-                snapshot: Some(json!({ "rev": 1 })),
+                revision: Some("r1".into()),
                 journal_seq: 42,
             }),
             latest_read_seq: 42,
@@ -274,9 +278,11 @@ fn v7_json_without_follow_up_cursors_loads_and_cursors_survive_cycle_switch_and_
         42
     );
     let reopened_a = reloaded
-        .reopen_follow_up(Some("s1"), "src/v7.rs", None, None, None)
+        .reopen_follow_ups(Some("s1"), &paths(&["src/v7.rs"]), None)
         .unwrap()
-        .value;
+        .value
+        .remove(0)
+        .follow_up;
     assert_eq!(reopened_a.read_watermark_seq, 42);
 
     reloaded
@@ -296,9 +302,11 @@ fn v7_json_without_follow_up_cursors_loads_and_cursors_survive_cycle_switch_and_
         42
     );
     let restored_a = reloaded
-        .reopen_follow_up(Some("s1"), "src/v7.rs", None, None, None)
+        .reopen_follow_ups(Some("s1"), &paths(&["src/v7.rs"]), None)
         .unwrap()
-        .value;
+        .value
+        .remove(0)
+        .follow_up;
     assert_eq!(restored_a.read_watermark_seq, 42);
 
     reloaded.reset().unwrap();
@@ -333,9 +341,11 @@ fn reopen_zero_watermark_item(engine: &mut RunEngine, step_id: &str, path: &str)
         })
         .unwrap();
     engine
-        .reopen_follow_up(Some(step_id), path, None, None, None)
+        .reopen_follow_ups(Some(step_id), &paths(&[path]), None)
         .unwrap()
         .value
+        .remove(0)
+        .follow_up
         .read_watermark_seq
 }
 
@@ -550,21 +560,17 @@ fn handoff_follow_up_and_remove_step_guard_and_task_completion_gate() {
     })
     .unwrap();
 
-    assert!(run.handoff_follow_up(Some("s1"), "src/c.rs", "s1").is_err());
-    assert!(
-        run.handoff_follow_up(Some("s1"), "src/c.rs", "missing")
-            .is_err()
-    );
-    assert!(run.handoff_follow_up(Some("s1"), "src/c.rs", "s1").is_err());
+    let c = paths(&["src/c.rs"]);
+    assert!(run.handoff_follow_ups(Some("s1"), &c, "s1").is_err());
+    assert!(run.handoff_follow_ups(Some("s1"), &c, "missing").is_err());
+    assert!(run.handoff_follow_ups(Some("s1"), &[], "s2").is_err());
 
-    let handed = run
-        .handoff_follow_up(Some("s1"), "src/c.rs", "s2")
-        .unwrap()
-        .value;
+    let handed = run.handoff_follow_ups(Some("s1"), &c, "s2").unwrap().value;
     assert_eq!(handed.from_step_id, "s1");
     assert_eq!(handed.to_step_id, "s2");
-    assert_eq!(handed.follow_up.status, FollowUpStatus::Open);
-    assert_eq!(handed.follow_up.handed_from_step.as_deref(), Some("s1"));
+    assert_eq!(handed.follow_ups.len(), 1);
+    assert_eq!(handed.follow_ups[0].status, FollowUpStatus::Open);
+    assert_eq!(handed.follow_ups[0].handed_from_step.as_deref(), Some("s1"));
     assert_eq!(
         run.list_follow_ups(Some("s1")).unwrap()[0].follow_ups[0].status,
         FollowUpStatus::HandedOff
@@ -572,7 +578,7 @@ fn handoff_follow_up_and_remove_step_guard_and_task_completion_gate() {
 
     assert!(run.remove_step("s2").is_err());
     run.complete_step("s1", vec![]).unwrap();
-    assert!(run.handoff_follow_up(Some("s2"), "src/c.rs", "s1").is_err());
+    assert!(run.handoff_follow_ups(Some("s2"), &c, "s1").is_err());
 
     let task_refusal = plan.complete_task("t1", Some("step:s1")).unwrap_err();
     assert!(
@@ -597,12 +603,88 @@ fn handoff_follow_up_and_remove_step_guard_and_task_completion_gate() {
 }
 
 #[test]
+fn one_dismissal_settles_several_items_under_one_note_or_none_of_them() {
+    let (_plan, run, decision) = composed_cases();
+    run.set_goal("Goal".into(), vec![], vec![], "task:t1".into())
+        .unwrap();
+    run.add_step(
+        "s1".into(),
+        "Step 1".into(),
+        StepType::Implement,
+        None,
+        None,
+    )
+    .unwrap();
+    run.start_step_for_session("s1", Some("session-a")).unwrap();
+    run.apply_follow_up_sync(ApplyFollowUpSync {
+        session_id: Some("session-a".into()),
+        candidates: ["src/a.rs", "src/b.rs"]
+            .into_iter()
+            .map(|path| candidate(path, FollowUpDisposition::Blocking, "h1", Some("t1"), None))
+            .collect(),
+        ..Default::default()
+    })
+    .unwrap();
+    let open_paths = |run: &RunUseCases| -> Vec<String> {
+        run.list_follow_ups(Some("s1")).unwrap()[0]
+            .follow_ups
+            .iter()
+            .filter(|item| item.status == FollowUpStatus::Open)
+            .map(|item| item.path.clone())
+            .collect()
+    };
+
+    let refused = run
+        .dismiss_follow_ups(None, &paths(&["src/a.rs", "src/missing.rs"]), "Reviewed")
+        .unwrap_err();
+    assert_eq!(refused.kind(), "invalid_state", "{refused}");
+    assert_eq!(open_paths(&run), vec!["src/a.rs", "src/b.rs"]);
+
+    let dismissed = run
+        .dismiss_follow_ups(
+            None,
+            &paths(&["src/a.rs", " src/b.rs ", "src/a.rs"]),
+            "Both callers already pass the new argument",
+        )
+        .unwrap()
+        .value;
+    assert_eq!(dismissed.follow_ups.len(), 2, "each path is handled once");
+    assert!(open_paths(&run).is_empty());
+    for item in &dismissed.follow_ups {
+        assert_eq!(item.step_id, "s1");
+        assert_eq!(
+            item.follow_up.dismissal.as_ref().unwrap().decision_note,
+            dismissed.decision_note
+        );
+    }
+    let note = decision
+        .get_note(dismissed.decision_note as u32, false)
+        .unwrap()
+        .expect("one decision note recorded");
+    assert!(
+        note.context.contains("src/a.rs") && note.context.contains("src/b.rs"),
+        "{}",
+        note.context
+    );
+    assert!(
+        note.rationale
+            .contains("Both callers already pass the new argument")
+    );
+    assert_eq!(
+        run.dismiss_follow_ups(None, &[], "Reviewed")
+            .unwrap_err()
+            .kind(),
+        "invalid_args"
+    );
+}
+
+#[test]
 fn dismissal_records_decision_note_and_owner_reopen_on_done_step_blocks_task() {
     let (plan, run, decision) = composed_cases();
     let no_decision = RunUseCases::new(Arc::new(Mutex::new(RunEngine::new("project".into()))));
     assert_eq!(
         no_decision
-            .dismiss_follow_up(None, "src/d.rs", "reason")
+            .dismiss_follow_ups(None, &paths(&["src/d.rs"]), "reason")
             .unwrap_err()
             .kind(),
         "decision_unavailable"
@@ -635,22 +717,26 @@ fn dismissal_records_decision_note_and_owner_reopen_on_done_step_blocks_task() {
     .unwrap();
 
     assert_eq!(
-        run.dismiss_follow_up(None, "src/d.rs", "   ")
+        run.dismiss_follow_ups(None, &paths(&["src/d.rs"]), "   ")
             .unwrap_err()
             .kind(),
         "invalid_args"
     );
 
     let dismissed = run
-        .dismiss_follow_up(
+        .dismiss_follow_ups(
             None,
-            "src/d.rs",
+            &paths(&["src/d.rs"]),
             "Checked callers; signature still compatible",
         )
         .unwrap()
         .value;
-    assert_eq!(dismissed.step_id, "s1");
-    assert_eq!(dismissed.follow_up.status, FollowUpStatus::Dismissed);
+    assert_eq!(dismissed.follow_ups.len(), 1);
+    assert_eq!(dismissed.follow_ups[0].step_id, "s1");
+    assert_eq!(
+        dismissed.follow_ups[0].follow_up.status,
+        FollowUpStatus::Dismissed
+    );
     let note = decision
         .get_note(dismissed.decision_note as u32, false)
         .unwrap()
@@ -665,15 +751,15 @@ fn dismissal_records_decision_note_and_owner_reopen_on_done_step_blocks_task() {
         .unwrap();
 
     let reopened = run
-        .reopen_follow_up(
+        .reopen_follow_ups(
             Some("s1"),
-            "src/d.rs",
+            &paths(&["src/d.rs"]),
             Some("Owner spotted a missed caller"),
-            Some(99),
-            Some("hd".into()),
         )
         .unwrap()
-        .value;
+        .value
+        .remove(0)
+        .follow_up;
     assert_eq!(reopened.status, FollowUpStatus::Open);
     assert_eq!(reopened.session_id, None);
     let meta = reopened.dismissal.as_ref().unwrap();
@@ -1027,7 +1113,7 @@ async fn run_follow_up_mcp_tool_handles_dismiss_reopen_handoff_and_validation() 
     let (err_missing_reason, body) = call_tool_json(
         &client,
         "run_follow_up",
-        json!({ "action": "dismiss", "path": "src/mcp.rs" }),
+        json!({ "action": "dismiss", "paths": ["src/mcp.rs"] }),
     )
     .await;
     assert!(err_missing_reason);
@@ -1036,7 +1122,7 @@ async fn run_follow_up_mcp_tool_handles_dismiss_reopen_handoff_and_validation() 
     let (err_missing_to, body) = call_tool_json(
         &client,
         "run_follow_up",
-        json!({ "action": "handoff", "path": "src/mcp.rs" }),
+        json!({ "action": "handoff", "paths": ["src/mcp.rs"] }),
     )
     .await;
     assert!(err_missing_to);
@@ -1045,7 +1131,7 @@ async fn run_follow_up_mcp_tool_handles_dismiss_reopen_handoff_and_validation() 
     let (err_unknown, body) = call_tool_json(
         &client,
         "run_follow_up",
-        json!({ "action": "bogus", "path": "src/mcp.rs" }),
+        json!({ "action": "bogus", "paths": ["src/mcp.rs"] }),
     )
     .await;
     assert!(err_unknown);
@@ -1054,14 +1140,17 @@ async fn run_follow_up_mcp_tool_handles_dismiss_reopen_handoff_and_validation() 
     let (dismiss_err, dismissed) = call_tool_json(
         &client,
         "run_follow_up",
-        json!({ "action": "dismiss", "path": "src/mcp.rs", "reason": "verified safe" }),
+        json!({ "action": "dismiss", "paths": ["src/mcp.rs"], "reason": "verified safe" }),
     )
     .await;
     assert!(!dismiss_err, "{dismissed:?}");
     assert_eq!(dismissed["action"], "dismiss");
-    assert_eq!(dismissed["step_id"], "s1");
+    assert_eq!(dismissed["follow_ups"][0]["step_id"], "s1");
     let note_id = dismissed["decision_note"].as_u64().unwrap() as u32;
-    assert_eq!(dismissed["follow_up"]["status"], "dismissed");
+    assert_eq!(
+        dismissed["follow_ups"][0]["follow_up"]["status"],
+        "dismissed"
+    );
     assert_eq!(
         decision.get_note(note_id, true).unwrap().unwrap().note,
         note_id
@@ -1070,26 +1159,32 @@ async fn run_follow_up_mcp_tool_handles_dismiss_reopen_handoff_and_validation() 
     let (reopen_err, reopened) = call_tool_json(
         &client,
         "run_follow_up",
-        json!({ "action": "reopen", "path": "src/mcp.rs", "reason": "recheck" }),
+        json!({ "action": "reopen", "paths": ["src/mcp.rs"], "reason": "recheck" }),
     )
     .await;
     assert!(!reopen_err, "{reopened:?}");
     assert_eq!(reopened["action"], "reopen");
-    assert_eq!(reopened["step_id"], "s1");
-    assert_eq!(reopened["follow_up"]["status"], "open");
+    assert_eq!(reopened["follow_ups"][0]["step_id"], "s1");
+    assert_eq!(reopened["follow_ups"][0]["follow_up"]["status"], "open");
 
     let (handoff_err, handed) = call_tool_json(
         &client,
         "run_follow_up",
-        json!({ "action": "handoff", "step_id": "s1", "path": "src/mcp.rs", "to_step_id": "s2" }),
+        json!({ "action": "handoff", "step_id": "s1", "paths": ["src/mcp.rs"], "to_step_id": "s2" }),
     )
     .await;
     assert!(!handoff_err, "{handed:?}");
     assert_eq!(handed["action"], "handoff");
-    assert_eq!(handed["step_id"], "s1");
+    assert_eq!(
+        handed["follow_ups"][0]["step_id"], "s2",
+        "a handed-off item is listed on the step that now holds it"
+    );
     assert_eq!(handed["to_step_id"], "s2");
-    assert_eq!(handed["follow_up"]["status"], "open");
-    assert_eq!(handed["follow_up"]["handed_from_step"], "s1");
+    assert_eq!(handed["follow_ups"][0]["follow_up"]["status"], "open");
+    assert_eq!(
+        handed["follow_ups"][0]["follow_up"]["handed_from_step"],
+        "s1"
+    );
     assert_eq!(
         run.list_follow_ups(Some("s1")).unwrap()[0].follow_ups[0].status,
         FollowUpStatus::HandedOff
@@ -1161,7 +1256,7 @@ async fn unified_service_forwards_follow_up_custom_requests_and_refuses_unknown(
     let (dismiss_err, dismissed) = call_tool_json(
         &client,
         "run_follow_up",
-        json!({ "action": "dismiss", "path": "src/u.rs", "reason": "handled" }),
+        json!({ "action": "dismiss", "paths": ["src/u.rs"], "reason": "handled" }),
     )
     .await;
     assert!(!dismiss_err, "{dismissed:?}");
@@ -1298,14 +1393,17 @@ async fn reopen_looked_at_advances_read_watermark_and_blocks_until_reread() {
         json!({
             "action": "reopen",
             "step_id": "s1",
-            "path": "src/caller.rs",
+            "paths": ["src/caller.rs"],
             "reason": "Re-verify caller"
         }),
     )
     .await;
     assert!(!reopen_err, "{reopened:?}");
-    assert_eq!(reopened["follow_up"]["status"], "open");
-    assert_eq!(reopened["follow_up"]["read_watermark_seq"], 25);
+    assert_eq!(reopened["follow_ups"][0]["follow_up"]["status"], "open");
+    assert_eq!(
+        reopened["follow_ups"][0]["follow_up"]["read_watermark_seq"],
+        25
+    );
 
     let (status_err, status) = call_tool_json(&client, "run_status", json!({})).await;
     assert!(!status_err, "{status:?}");
@@ -1325,36 +1423,24 @@ async fn reopen_looked_at_advances_read_watermark_and_blocks_until_reread() {
     let completed = plan.complete_task("t1", Some("step:s1")).unwrap();
     assert_eq!(completed.value.status, TaskStatus::Done);
 
-    let explicit = run
-        .reopen_follow_up(Some("s1"), "src/caller.rs", None, Some(99), None)
+    let reopened = run
+        .reopen_follow_ups(Some("s1"), &paths(&["src/caller.rs"]), None)
         .unwrap()
-        .value;
-    assert_eq!(explicit.read_watermark_seq, 99);
-    let preserved = run
-        .reopen_follow_up(Some("s1"), "src/caller.rs", None, None, None)
-        .unwrap()
-        .value;
-    assert_eq!(preserved.read_watermark_seq, 99);
+        .value
+        .remove(0)
+        .follow_up;
+    assert_eq!(
+        reopened.read_watermark_seq, 26,
+        "a read before the reopen does not settle it"
+    );
 
     let _ = client.cancel().await;
     handle.abort();
 }
 
-fn manifest_cursor(seq: u64, captured_at_ms: u64, entries: &[(&str, &str)]) -> FollowUpCursor {
-    let map: serde_json::Map<String, Value> = entries
-        .iter()
-        .map(|(path, digest)| {
-            (
-                (*path).to_owned(),
-                json!({ "kind": "text", "digest": digest }),
-            )
-        })
-        .collect();
+fn revision_cursor(seq: u64) -> FollowUpCursor {
     FollowUpCursor {
-        snapshot: Some(json!({
-            "captured_at_ms": captured_at_ms,
-            "manifest": { "entries": map }
-        })),
+        revision: Some(format!("r{seq}")),
         journal_seq: seq,
     }
 }
@@ -1367,7 +1453,8 @@ fn hash_probes(pairs: &[(&str, &str)]) -> BTreeMap<String, Option<String>> {
 }
 
 #[test]
-fn reopening_changed_item_advances_target_hash_and_stays_open_until_new_hash() {
+fn a_reopened_item_takes_the_next_observation_as_its_baseline_and_stays_open_until_the_file_changes()
+ {
     let (_plan, run, _decision) = composed_cases();
     run.set_goal("Goal".into(), vec![], vec![], "task:t1".into())
         .unwrap();
@@ -1383,15 +1470,7 @@ fn reopening_changed_item_advances_target_hash_and_stays_open_until_new_hash() {
 
     run.apply_follow_up_sync(ApplyFollowUpSync {
         session_id: Some("sess-1".into()),
-        cursor: Some(manifest_cursor(
-            1,
-            100,
-            &[
-                ("src/changed.rs", "H0"),
-                ("src/dismissed.rs", "D0"),
-                ("src/norm.rs", "N0"),
-            ],
-        )),
+        cursor: Some(revision_cursor(1)),
         candidates: vec![
             candidate(
                 "src/changed.rs",
@@ -1434,36 +1513,31 @@ fn reopening_changed_item_advances_target_hash_and_stays_open_until_new_hash() {
     ];
     run.apply_follow_up_sync(ApplyFollowUpSync {
         session_id: Some("sess-1".into()),
-        cursor: Some(manifest_cursor(
-            2,
-            200,
-            &[
-                ("src/changed.rs", "H1"),
-                ("src/dismissed.rs", "D1"),
-                ("src/norm.rs", "N1"),
-            ],
-        )),
+        cursor: Some(revision_cursor(2)),
         edited_files: v1_probes.iter().map(|(p, _)| (*p).to_owned()).collect(),
         probed_current_hashes: hash_probes(&v1_probes),
         ..Default::default()
     })
     .unwrap();
 
-    run.dismiss_follow_up(Some("s1"), "src/dismissed.rs", "Reviewed changed item")
-        .unwrap();
+    run.dismiss_follow_ups(
+        Some("s1"),
+        &paths(&["src/dismissed.rs"]),
+        "Reviewed changed item",
+    )
+    .unwrap();
 
-    for (path, expected_hash) in v1_probes {
-        let reopened = run
-            .reopen_follow_up(Some("s1"), path, Some("recheck"), None, None)
-            .unwrap()
-            .value;
-        assert_eq!(reopened.status, FollowUpStatus::Open, "{path}");
-        assert_eq!(
-            reopened.target_hash_at_open.as_deref(),
-            Some(expected_hash),
-            "{path}"
-        );
-        assert_eq!(reopened.resolved_target_hash, None, "{path}");
+    let v1_paths: Vec<&str> = v1_probes.iter().map(|(path, _)| *path).collect();
+    let reopened = run
+        .reopen_follow_ups(Some("s1"), &paths(&v1_paths), Some("recheck"))
+        .unwrap()
+        .value;
+    assert_eq!(reopened.len(), 4, "one call reopens every path");
+    for item in &reopened {
+        let path = &item.follow_up.path;
+        assert_eq!(item.follow_up.status, FollowUpStatus::Open, "{path}");
+        assert_eq!(item.follow_up.target_hash_at_open, None, "{path}");
+        assert_eq!(item.follow_up.resolved_target_hash, None, "{path}");
     }
 
     let same_probe = run
@@ -1476,6 +1550,17 @@ fn reopening_changed_item_advances_target_hash_and_stays_open_until_new_hash() {
         .value;
     assert!(same_probe.cleared_changed.is_empty(), "{same_probe:?}");
     assert_eq!(same_probe.open_blocking_count, 4);
+    let baselines: Vec<(String, Option<String>)> = run.list_follow_ups(Some("s1")).unwrap()[0]
+        .follow_ups
+        .iter()
+        .map(|item| (item.path.clone(), item.target_hash_at_open.clone()))
+        .collect();
+    for (path, expected_hash) in v1_probes {
+        assert!(
+            baselines.contains(&(path.to_owned(), Some(expected_hash.to_owned()))),
+            "the next observation is the reopened baseline: {baselines:?}"
+        );
+    }
 
     let next_probe = run
         .apply_follow_up_sync(ApplyFollowUpSync {
@@ -1534,10 +1619,10 @@ fn handoff_to_unowned_step_lets_claiming_session_probe_clear_and_complete() {
     .unwrap();
 
     let handed = run
-        .handoff_follow_up(Some("s1"), "src/handoff.rs", "s2")
+        .handoff_follow_ups(Some("s1"), &paths(&["src/handoff.rs"]), "s2")
         .unwrap()
         .value;
-    assert_eq!(handed.follow_up.session_id, None);
+    assert_eq!(handed.follow_ups[0].session_id, None);
     run.complete_step_for_session("s1", vec![], Some("sess-a"))
         .unwrap();
 
@@ -1692,14 +1777,7 @@ impl FollowUpPort for ManifestAndSeqFollowUpPort {
             .collect();
         Ok(ApplyFollowUpSync {
             cursor: Some(FollowUpCursor {
-                snapshot: Some(json!({
-                    "captured_at_ms": 500,
-                    "manifest": {
-                        "entries": {
-                            "src/port.rs": { "kind": "text", "digest": digest }
-                        }
-                    }
-                })),
+                revision: Some(format!("revision-{digest}")),
                 journal_seq: 10,
             }),
             latest_read_seq: self.latest_read_seq.load(Ordering::SeqCst),
@@ -1711,7 +1789,7 @@ impl FollowUpPort for ManifestAndSeqFollowUpPort {
 }
 
 #[test]
-fn follow_up_port_reopen_syncs_latest_seq_and_manifest_without_manual_sync() {
+fn follow_up_port_reopen_syncs_latest_seq_and_takes_the_next_observation_as_baseline() {
     let latest_read_seq = Arc::new(AtomicU64::new(10));
     let caller_read_seq = Arc::new(AtomicU64::new(0));
     let current_digest = Arc::new(Mutex::new("H1".to_owned()));
@@ -1761,18 +1839,22 @@ fn follow_up_port_reopen_syncs_latest_seq_and_manifest_without_manual_sync() {
     latest_read_seq.store(40, Ordering::SeqCst);
     *current_digest.lock().unwrap() = "H1_port".to_owned();
 
-    let (step_id, reopened) = run
-        .reopen_follow_up_with_step(Some("s1"), "src/port.rs", Some("port recheck"), None, None)
+    let reopened = run
+        .reopen_follow_ups(Some("s1"), &paths(&["src/port.rs"]), Some("port recheck"))
         .unwrap()
-        .value;
-    assert_eq!(step_id, "s1");
-    assert_eq!(reopened.status, FollowUpStatus::Open);
-    assert_eq!(reopened.read_watermark_seq, 40);
-    assert_eq!(reopened.target_hash_at_open.as_deref(), Some("H1_port"));
+        .value
+        .remove(0);
+    assert_eq!(reopened.step_id, "s1");
+    assert_eq!(reopened.follow_up.status, FollowUpStatus::Open);
+    assert_eq!(reopened.follow_up.read_watermark_seq, 40);
+    assert_eq!(reopened.follow_up.target_hash_at_open, None);
 
+    let listed = &run.list_follow_ups(Some("s1")).unwrap()[0].follow_ups[0];
+    assert_eq!(listed.status, FollowUpStatus::Open);
     assert_eq!(
-        run.list_follow_ups(Some("s1")).unwrap()[0].follow_ups[0].status,
-        FollowUpStatus::Open
+        listed.target_hash_at_open.as_deref(),
+        Some("H1_port"),
+        "the next observation is the reopened baseline"
     );
     assert_eq!(
         run.complete_step("s1", vec![]).unwrap_err().kind(),
@@ -2307,7 +2389,7 @@ async fn mcp_run_follow_up_report_tracks_transitions_and_sessions() {
     );
 
     run_uc
-        .dismiss_follow_up(Some("s1"), "docs/two.md", "Reviewed")
+        .dismiss_follow_ups(Some("s1"), &paths(&["docs/two.md"]), "Reviewed")
         .unwrap();
     let zero_left = call_custom_with_session(&client, "magistr/runFollowUpReport", None, "sess-a")
         .await

@@ -2,10 +2,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::run::domain::follow_up::StepFollowUp;
 
-/// Result of handing off a follow-up item to a pending step.
+/// Follow-up items handed off together from one step to a pending step, as
+/// they now stand on the destination step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct HandoffFollowUpResult {
+pub struct HandedOffFollowUps {
     pub from_step_id: String,
     pub to_step_id: String,
-    pub follow_up: StepFollowUp,
+    pub follow_ups: Vec<StepFollowUp>,
 }

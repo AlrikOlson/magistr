@@ -395,7 +395,7 @@ async fn run_impl_step_transitions(session: &McpSession) {
             "run_follow_up",
             json!({
                 "action": "dismiss",
-                "path": "docs/guide.md",
+                "paths": ["docs/guide.md"],
                 "reason": "Doc uses example name only"
             }),
         )
@@ -418,7 +418,7 @@ async fn run_impl_step_transitions(session: &McpSession) {
             "run_follow_up",
             json!({
                 "action": "handoff",
-                "path": "tests/lib_test.rs",
+                "paths": ["tests/lib_test.rs"],
                 "to_step_id": "verify"
             }),
         )
@@ -555,7 +555,7 @@ async fn verify_external_drift_and_owner_reopen(session: &McpSession, root: &Pat
             json!({
                 "action": "dismiss",
                 "step_id": "impl",
-                "path": "docs/guide.md",
+                "paths": ["docs/guide.md"],
                 "reason": "Checked doc after external edit"
             }),
         )
@@ -579,17 +579,18 @@ async fn verify_external_drift_and_owner_reopen(session: &McpSession, root: &Pat
             json!({
                 "action": "reopen",
                 "step_id": "impl",
-                "path": "docs/guide.md",
+                "paths": ["docs/guide.md"],
                 "reason": "Owner spotted missed example"
             }),
         )
         .await;
     assert_eq!(
-        owner_reopen["follow_up"]["status"], "open",
+        owner_reopen["follow_ups"][0]["follow_up"]["status"], "open",
         "{owner_reopen}"
     );
     assert_eq!(
-        owner_reopen["follow_up"]["dismissal"]["reopened_reason"], "Owner spotted missed example",
+        owner_reopen["follow_ups"][0]["follow_up"]["dismissal"]["reopened_reason"],
+        "Owner spotted missed example",
         "{owner_reopen}"
     );
 
@@ -648,12 +649,15 @@ async fn verify_reopen_changed_blocks_until_handled(session: &McpSession, task_i
             json!({
                 "action": "reopen",
                 "step_id": "impl",
-                "path": "src/other_caller.rs",
+                "paths": ["src/other_caller.rs"],
                 "reason": "Re-verify edited caller"
             }),
         )
         .await;
-    assert_eq!(reopened["follow_up"]["status"], "open", "{reopened}");
+    assert_eq!(
+        reopened["follow_ups"][0]["follow_up"]["status"], "open",
+        "{reopened}"
+    );
 
     assert_eq!(
         find_follow_up(&follow_ups(session).await, "impl", "src/other_caller.rs")["status"],
@@ -703,13 +707,16 @@ async fn verify_reopen_looked_at_blocks_until_reread(session: &McpSession, task_
             json!({
                 "action": "reopen",
                 "step_id": "impl",
-                "path": "src/caller.rs",
+                "paths": ["src/caller.rs"],
                 "reason": "Re-verify caller after earlier read"
             }),
         )
         .await;
-    assert_eq!(reopened["follow_up"]["status"], "open", "{reopened}");
-    let watermark = reopened["follow_up"]["read_watermark_seq"]
+    assert_eq!(
+        reopened["follow_ups"][0]["follow_up"]["status"], "open",
+        "{reopened}"
+    );
+    let watermark = reopened["follow_ups"][0]["follow_up"]["read_watermark_seq"]
         .as_u64()
         .expect("read_watermark_seq");
     assert!(

@@ -224,14 +224,22 @@ impl WorkspaceService {
         let Ok(snapshot) = self.source_snapshot(SelectionPolicy::default()) else {
             return;
         };
-        let _ = self.retain_snapshot(&snapshot);
+        if self.retain_snapshot(&snapshot).is_err() {
+            // An observation the archive does not hold cannot be a baseline;
+            // the first outside-changes check starts one instead.
+            return;
+        }
         let journal_seq = {
             let journal = self.journal.lock().await;
             follow_up_observe::collect_journal_since(&journal, 0)
                 .map(|(seq, _)| seq)
                 .unwrap_or(0)
         };
-        let _ = follow_up_outside::write_turn_cursor(&self.state_dir, &snapshot, journal_seq);
+        let _ = follow_up_outside::write_turn_cursor(
+            &self.state_dir,
+            &snapshot.revision(),
+            journal_seq,
+        );
     }
 
     /// Admit an explicit journal identity to this workspace incarnation.
@@ -832,9 +840,19 @@ impl WorkspaceService {
         &self,
         input: &FollowUpSyncInput,
     ) -> Result<FollowUpSyncOutput, WorkspaceError> {
-        if let Some(previous) = input.previous_snapshot.as_ref() {
-            ensure_workspace_snapshot(previous, &self.identity())?;
-        }
+        let mut notes = Vec::new();
+        let previous = match input.previous_revision.as_deref() {
+            Some(revision) if !input.initialize_only => {
+                let retained = self.retained_observation(revision)?;
+                if retained.is_none() {
+                    notes.push(format!(
+                        "The observation {revision} is no longer kept, so follow-ups start again from the current files."
+                    ));
+                }
+                retained
+            }
+            _ => None,
+        };
         let latest_read_seq = self
             .reads
             .latest_seq()
@@ -842,7 +860,7 @@ impl WorkspaceService {
         let current_snapshot = self
             .source_snapshot(SelectionPolicy::default())
             .map_err(map_snapshot_error)?;
-        let _ = self.retain_snapshot(&current_snapshot);
+        self.retain_snapshot(&current_snapshot)?;
 
         let (latest_journal_seq, journal_entries) = {
             let journal = self.journal.lock().await;
@@ -853,8 +871,8 @@ impl WorkspaceService {
         } else {
             follow_up_observe::collect_own_edited_files(&journal_entries, &input.session_id)
         };
-        let (candidates, notes) = if !input.initialize_only
-            && let Some(previous) = input.previous_snapshot.as_ref()
+        let (candidates, candidate_notes) = if !input.initialize_only
+            && let Some(previous) = previous.as_ref()
         {
             let effective_before = follow_up_observe::compute_effective_before(
                 previous,
@@ -888,8 +906,9 @@ impl WorkspaceService {
             &input.open_probes,
             &current_snapshot,
         )?;
+        notes.extend(candidate_notes);
         Ok(FollowUpSyncOutput {
-            current_snapshot,
+            current_revision: current_snapshot.revision(),
             latest_journal_seq,
             latest_read_seq,
             edited_files,
@@ -898,6 +917,20 @@ impl WorkspaceService {
             candidates,
             notes,
         })
+    }
+
+    /// The observation an earlier follow-up pass retained under `revision`, or
+    /// `None` when the archive no longer holds it.
+    fn retained_observation(
+        &self,
+        revision: &str,
+    ) -> Result<Option<SourceSnapshot>, WorkspaceError> {
+        let retained = SourceSnapshot::retained(&self.identity().root, revision)
+            .map_err(map_snapshot_error)?;
+        if let Some(snapshot) = retained.as_ref() {
+            ensure_workspace_snapshot(snapshot, &self.identity())?;
+        }
+        Ok(retained)
     }
 
     /// Record a read observed outside Magistr's native read tool for one or more sessions.
@@ -955,7 +988,7 @@ impl WorkspaceService {
     ) -> Result<OutsideChangesOutput, WorkspaceError> {
         let _cursor_guard = self.turn_cursor_lock.lock().await;
         let existing_cursor =
-            follow_up_outside::read_turn_cursor(&self.state_dir, &self.identity());
+            follow_up_outside::read_turn_cursor(&self.state_dir, &self.identity())?;
         let since_journal_seq = existing_cursor
             .as_ref()
             .map_or(0, |cursor| cursor.journal_seq);
@@ -966,23 +999,29 @@ impl WorkspaceService {
         let current_snapshot = self
             .source_snapshot(SelectionPolicy::default())
             .map_err(map_snapshot_error)?;
-        let _ = self.retain_snapshot(&current_snapshot);
+        self.retain_snapshot(&current_snapshot)?;
+        let current_revision = current_snapshot.revision();
 
         let (latest_journal_seq, journal_entries) = {
             let journal = self.journal.lock().await;
             follow_up_observe::collect_journal_since(&journal, since_journal_seq)?
         };
 
-        let Some(cursor) = existing_cursor else {
+        // A cursor whose observation the archive cannot give back starts a new
+        // baseline, which the output reports as `initialized_baseline`.
+        let previous = existing_cursor
+            .as_ref()
+            .and_then(|cursor| self.retained_observation(&cursor.revision).ok().flatten());
+        let Some(previous) = previous else {
             follow_up_outside::write_turn_cursor(
                 &self.state_dir,
-                &current_snapshot,
+                &current_revision,
                 latest_journal_seq,
             )?;
             return Ok(OutsideChangesOutput {
                 outside_files: Vec::new(),
                 candidates: Vec::new(),
-                current_snapshot,
+                current_revision,
                 latest_journal_seq,
                 latest_read_seq,
                 initialized_baseline: true,
@@ -990,7 +1029,7 @@ impl WorkspaceService {
         };
 
         let fast_forwarded = follow_up_observe::fast_forward_journal_changes(
-            &cursor.snapshot,
+            &previous,
             &current_snapshot,
             &journal_entries,
             None,
@@ -1013,13 +1052,13 @@ impl WorkspaceService {
         };
         follow_up_outside::write_turn_cursor(
             &self.state_dir,
-            &current_snapshot,
+            &current_revision,
             latest_journal_seq,
         )?;
         Ok(OutsideChangesOutput {
             outside_files: outside.into_iter().collect(),
             candidates,
-            current_snapshot,
+            current_revision,
             latest_journal_seq,
             latest_read_seq,
             initialized_baseline: false,

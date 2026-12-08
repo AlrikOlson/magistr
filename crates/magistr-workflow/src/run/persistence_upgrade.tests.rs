@@ -14,7 +14,7 @@ fn version_one_work_keeps_content_and_gets_stable_execution_identities() {
     let bytes = Persistence::upgrade_document(OLD, "saved-project").unwrap();
     let old: Value = serde_json::from_slice(OLD).unwrap();
     let new: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(new["schema_version"], 7);
+    assert_eq!(new["schema_version"], 8);
     assert_eq!(new["project_id"], old["project_id"]);
     assert_eq!(new["goal"], old["objective"]);
     assert_eq!(new["next_progress_id"], old["next_action_id"]);
@@ -46,7 +46,7 @@ fn version_two_work_takes_the_run_words_once() {
     let bytes = Persistence::upgrade_document(V2, "magistr-5a5bc6").unwrap();
     let old: Value = serde_json::from_slice(V2).unwrap();
     let new: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(new["schema_version"], 7);
+    assert_eq!(new["schema_version"], 8);
     for retired in ["objective", "tasks", "next_action_id"] {
         assert!(new.get(retired).is_none(), "{retired}");
     }
@@ -209,7 +209,7 @@ fn version_three_work_names_plan_tasks_with_the_task_prefix_once() {
     let upgraded =
         Persistence::upgrade_document(&serde_json::to_vec(&v3).unwrap(), "magistr-5a5bc6").unwrap();
     let new: Value = serde_json::from_slice(&upgraded).unwrap();
-    assert_eq!(new["schema_version"], 7);
+    assert_eq!(new["schema_version"], 8);
     assert_eq!(new["goal"]["scope"], "task:saved-chunk");
     assert_eq!(
         Persistence::upgrade_document(&upgraded, "magistr-5a5bc6").unwrap(),
@@ -251,7 +251,7 @@ fn version_four_progress_points_at_its_decision_note_once() {
     let upgraded =
         Persistence::upgrade_document(&serde_json::to_vec(&v4).unwrap(), "magistr-5a5bc6").unwrap();
     let after: Value = serde_json::from_slice(&upgraded).unwrap();
-    assert_eq!(after["schema_version"], 7);
+    assert_eq!(after["schema_version"], 8);
     assert_eq!(after["goal"]["scope"], "task:saved-task");
     assert_eq!(after["steps"][0]["progress"][0]["result"], "decision:15");
     assert!(
@@ -282,11 +282,11 @@ fn version_five_work_names_requests_with_the_request_prefix_once() {
     let upgraded =
         Persistence::upgrade_document(&serde_json::to_vec(&v5).unwrap(), "magistr-5a5bc6").unwrap();
     let new: Value = serde_json::from_slice(&upgraded).unwrap();
-    assert_eq!(new["schema_version"], 7);
+    assert_eq!(new["schema_version"], 8);
     assert_eq!(new["goal"]["scope"], "request:f1c9a4e2");
     let mut unchanged = new.clone();
     unchanged["goal"]["scope"] = v5["goal"]["scope"].clone();
-    v5["schema_version"] = json!(7);
+    v5["schema_version"] = json!(8);
     assert_eq!(unchanged, v5, "only the request prefix changes");
     assert_eq!(
         Persistence::upgrade_document(&upgraded, "magistr-5a5bc6").unwrap(),
@@ -296,15 +296,53 @@ fn version_five_work_names_requests_with_the_request_prefix_once() {
 }
 
 #[test]
-fn version_six_work_only_takes_the_new_version() {
+fn version_six_and_seven_work_without_cursors_only_takes_the_new_version() {
     let current = Persistence::upgrade_document(V2, "magistr-5a5bc6").unwrap();
     let text = String::from_utf8(current.clone()).unwrap();
-    let six = text.replacen("\"schema_version\":7", "\"schema_version\":6", 1);
-    assert_ne!(six, text, "the version leads the document");
-    let upgraded = Persistence::upgrade_document(six.as_bytes(), "magistr-5a5bc6").unwrap();
+    for older in [6, 7] {
+        let earlier = text.replacen(
+            "\"schema_version\":8",
+            &format!("\"schema_version\":{older}"),
+            1,
+        );
+        assert_ne!(earlier, text, "the version leads the document");
+        let upgraded = Persistence::upgrade_document(earlier.as_bytes(), "magistr-5a5bc6").unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&upgraded).unwrap(),
+            serde_json::from_slice::<Value>(&current).unwrap(),
+            "nothing but the version changes from version {older}"
+        );
+    }
+}
+
+#[test]
+fn version_seven_cursors_drop_their_inline_observation_and_keep_their_journal_position() {
+    let current = Persistence::upgrade_document(V2, "magistr-5a5bc6").unwrap();
+    let mut seven: Value = serde_json::from_slice(&current).unwrap();
+    seven["schema_version"] = json!(7);
+    let inline = json!({
+        "snapshot": { "manifest": { "entries": { "src/lib.rs": { "kind": "text", "digest": "d1" } } } },
+        "journal_seq": 42
+    });
+    seven["follow_up_cursors"] = json!({ "session-a": inline.clone() });
+    seven["saved_cycles"][0]["follow_up_cursors"] = json!({ "session-b": inline });
+    let bytes = serde_json::to_vec(&seven).unwrap();
+
+    let upgraded: Value =
+        serde_json::from_slice(&Persistence::upgrade_document(&bytes, "magistr-5a5bc6").unwrap())
+            .unwrap();
+
+    assert_eq!(upgraded["schema_version"], 8);
     assert_eq!(
-        serde_json::from_slice::<Value>(&upgraded).unwrap(),
-        serde_json::from_slice::<Value>(&current).unwrap(),
-        "nothing but the version changes"
+        upgraded["follow_up_cursors"],
+        json!({ "session-a": { "journal_seq": 42 } })
     );
+    assert_eq!(
+        upgraded["saved_cycles"][0]["follow_up_cursors"],
+        json!({ "session-b": { "journal_seq": 42 } })
+    );
+    let again =
+        Persistence::upgrade_document(&serde_json::to_vec(&upgraded).unwrap(), "magistr-5a5bc6")
+            .unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&again).unwrap(), upgraded);
 }

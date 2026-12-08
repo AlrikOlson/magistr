@@ -315,7 +315,7 @@ async fn spawn_unified_client(
         catalog: Arc::new(tokio::sync::RwLock::new(catalog)),
         session_id: session_id.to_owned(),
         follow_up_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
-        fallback_snapshots: Arc::default(),
+        fallback_cursors: Arc::default(),
         access: Access::Full,
         forward,
         info,
@@ -531,7 +531,7 @@ async fn unified_mcp_follow_up_bridge_enforces_watermarks_clearances_and_session
         &h.client_a,
         "execute",
         json!({
-            "source": "return magistr.call(\"run_follow_up\", {\"action\": \"dismiss\", \"step_id\": \"step-a\", \"path\": \"src/caller.rs\", \"reason\": \"Verified signature in fixture\"});"
+            "source": "return magistr.call(\"run_follow_up\", {\"action\": \"dismiss\", \"step_id\": \"step-a\", \"paths\": [\"src/caller.rs\"], \"reason\": \"Verified signature in fixture\"});"
         }),
     )
     .await;

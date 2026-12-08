@@ -335,7 +335,7 @@ fn guard_turn_observes_outside_changes_reconciles_workflow_and_is_quiet_afterwar
     let rt = tokio::runtime::Runtime::new().unwrap();
 
     // Seed baseline turn cursor & workflow session cursor cleanly.
-    let before_digest = rt.block_on(async {
+    let before_revision = rt.block_on(async {
         let ws = NativeConnection::open_owner(canonical.clone(), Owner::Workspace)
             .await
             .unwrap();
@@ -377,9 +377,7 @@ fn guard_turn_observes_outside_changes_reconciles_workflow_and_is_quiet_afterwar
         .unwrap();
         wf.close().await.unwrap();
         ws.close().await.unwrap();
-        ws_out.current_snapshot.manifest.entries["docs/guide.md"]
-            .digest
-            .clone()
+        ws_out.current_revision
     });
     std::env::set_current_dir(&orig_cwd).unwrap();
 
@@ -399,7 +397,7 @@ fn guard_turn_observes_outside_changes_reconciles_workflow_and_is_quiet_afterwar
     );
 
     // Workflow cursor was updated by turn reconciliation and report acknowledgment ran.
-    let after_digest = rt.block_on(async {
+    let after_revision = rt.block_on(async {
         let wf = NativeConnection::open_owner(canonical.clone(), Owner::Workflow)
             .await
             .unwrap();
@@ -425,15 +423,12 @@ fn guard_turn_observes_outside_changes_reconciles_workflow_and_is_quiet_afterwar
         assert!(!report.changed);
         wf.close().await.unwrap();
         probe.cursors["mcp-turn-1"]
-            .snapshot
-            .as_ref()
-            .unwrap()["manifest"]["entries"]["docs/guide.md"]["digest"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+            .revision
+            .clone()
+            .expect("the workflow cursor names a revision")
     });
     std::env::set_current_dir(&orig_cwd).unwrap();
-    assert_ne!(after_digest, before_digest);
+    assert_ne!(after_revision, before_revision);
 
     // Repeating immediately with no further changes is quiet.
     assert_eq!(rt.block_on(observe_turn(&canonical, None)), None);

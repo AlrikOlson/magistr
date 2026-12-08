@@ -567,7 +567,7 @@ async fn edit_replies_list_caused_follow_ups_with_bounds_and_other_replies_emit_
         .call_result_ok(
             "execute",
             json!({
-                "source": "return magistr.call(\"run_follow_up\", {\"action\": \"dismiss\", \"path\": \"docs/guide.md\", \"reason\": \"Example signature only\"});"
+                "source": "return magistr.call(\"run_follow_up\", {\"action\": \"dismiss\", \"paths\": [\"docs/guide.md\"], \"reason\": \"Example signature only\"});"
             }),
         )
         .await;
@@ -589,11 +589,11 @@ async fn edit_replies_list_caused_follow_ups_with_bounds_and_other_replies_emit_
     let mut dismiss_calls = String::new();
     for idx in 2..=12 {
         dismiss_calls.push_str(&format!(
-            "magistr.call(\"run_follow_up\", {{\"action\": \"dismiss\", \"path\": \"src/caller_{idx}.rs\", \"reason\": \"Reviewed\"}});\n"
+            "magistr.call(\"run_follow_up\", {{\"action\": \"dismiss\", \"paths\": [\"src/caller_{idx}.rs\"], \"reason\": \"Reviewed\"}});\n"
         ));
     }
     dismiss_calls.push_str(
-        "return magistr.call(\"run_follow_up\", {\"action\": \"dismiss\", \"path\": \"tests/lib_test.rs\", \"reason\": \"Reviewed\"});",
+        "return magistr.call(\"run_follow_up\", {\"action\": \"dismiss\", \"paths\": [\"tests/lib_test.rs\"], \"reason\": \"Reviewed\"});",
     );
     let (exec_clear_res, exec_clear_val) = session
         .call_result_ok(

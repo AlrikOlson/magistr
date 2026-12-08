@@ -5,8 +5,8 @@ use magistr_workflow_contracts::Observed;
 
 use super::RunEngine;
 use crate::run::application::{
-    ApplyFollowUpSync, FollowUpDeliveryReport, FollowUpProbeSnapshot, FollowUpSyncSummary,
-    HandoffFollowUpResult, IncomingFollowUp, OpenFollowUpProbe, RunError,
+    ApplyFollowUpSync, FollowUpDeliveryReport, FollowUpOnStep, FollowUpProbeSnapshot,
+    FollowUpSyncSummary, HandedOffFollowUps, IncomingFollowUp, OpenFollowUpProbe, RunError,
 };
 use crate::run::domain::{
     follow_up::{
@@ -16,7 +16,6 @@ use crate::run::domain::{
     goal::GoalStatus,
     step::{Step, StepStatus},
 };
-use crate::run::follow_up_cursor::FollowUpCursor;
 use crate::run::persistence::PersistedState;
 
 impl RunEngine {
@@ -147,26 +146,38 @@ impl RunEngine {
         })
     }
 
-    pub fn dismiss_follow_up(
+    /// Dismiss each `(step id, path)` item in one transaction under one
+    /// decision note; when any item cannot be dismissed, none is.
+    pub fn dismiss_follow_ups(
         &mut self,
-        step_id: &str,
-        path: &str,
+        targets: &[(String, String)],
         reason: &str,
         decision_note: u64,
-    ) -> Result<Observed<StepFollowUp>, RunError> {
-        self.mutate(&[step_id], |state| {
-            state
-                .dismiss_follow_up(step_id, path, reason, decision_note)
-                .map_err(Into::into)
+    ) -> Result<Observed<Vec<FollowUpOnStep>>, RunError> {
+        let step_ids = distinct_step_ids(targets);
+        self.mutate(&step_ids, |state| {
+            targets
+                .iter()
+                .map(|(step_id, path)| {
+                    let follow_up =
+                        state.dismiss_follow_up(step_id, path, reason, decision_note)?;
+                    Ok(FollowUpOnStep {
+                        step_id: step_id.clone(),
+                        follow_up,
+                    })
+                })
+                .collect()
         })
     }
 
-    pub fn handoff_follow_up(
+    /// Hand off each path from one step to a pending step in one transaction;
+    /// when any item cannot be handed off, none is.
+    pub fn handoff_follow_ups(
         &mut self,
         from_step_id: Option<&str>,
-        path: &str,
+        paths: &[String],
         to_step_id: &str,
-    ) -> Result<Observed<HandoffFollowUpResult>, RunError> {
+    ) -> Result<Observed<HandedOffFollowUps>, RunError> {
         let from_id = match from_step_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(id) => id.to_owned(),
             None => self
@@ -194,44 +205,58 @@ impl RunEngine {
             ));
         }
         self.mutate(&[&from_id, to_step_id], |state| {
-            state
-                .handoff_follow_up(&from_id, path, to_step_id)
-                .map_err(Into::into)
+            let follow_ups = paths
+                .iter()
+                .map(|path| state.handoff_follow_up(&from_id, path, to_step_id))
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(HandedOffFollowUps {
+                from_step_id: from_id.clone(),
+                to_step_id: to_step_id.to_owned(),
+                follow_ups,
+            })
         })
     }
 
-    pub fn reopen_follow_up(
+    /// Reopen each path in one transaction; when any item cannot be reopened,
+    /// none is.
+    pub fn reopen_follow_ups(
         &mut self,
         step_id: Option<&str>,
-        path: &str,
+        paths: &[String],
         reason: Option<&str>,
-        read_watermark_seq: Option<u64>,
-        target_hash: Option<String>,
-    ) -> Result<Observed<StepFollowUp>, RunError> {
-        self.reopen_follow_up_with_step(step_id, path, reason, read_watermark_seq, target_hash)
-            .map(|observed| observed.map(|(_, item)| item))
-    }
-
-    pub fn reopen_follow_up_with_step(
-        &mut self,
-        step_id: Option<&str>,
-        path: &str,
-        reason: Option<&str>,
-        read_watermark_seq: Option<u64>,
-        target_hash: Option<String>,
-    ) -> Result<Observed<(String, StepFollowUp)>, RunError> {
-        let resolved_step_id = resolve_reopen_step(&self.steps, step_id, path)?;
-        self.mutate(&[&resolved_step_id], |state| {
-            let item = state.reopen_follow_up(
-                &resolved_step_id,
-                path,
-                reason,
-                read_watermark_seq,
-                target_hash,
-            )?;
-            Ok((resolved_step_id.clone(), item))
+    ) -> Result<Observed<Vec<FollowUpOnStep>>, RunError> {
+        let targets = paths
+            .iter()
+            .map(|path| {
+                Ok((
+                    resolve_reopen_step(&self.steps, step_id, path)?,
+                    path.clone(),
+                ))
+            })
+            .collect::<Result<Vec<_>, RunError>>()?;
+        let step_ids = distinct_step_ids(&targets);
+        self.mutate(&step_ids, |state| {
+            targets
+                .iter()
+                .map(|(step_id, path)| {
+                    let follow_up = state.reopen_follow_up(step_id, path, reason)?;
+                    Ok(FollowUpOnStep {
+                        step_id: step_id.clone(),
+                        follow_up,
+                    })
+                })
+                .collect()
         })
     }
+}
+
+fn distinct_step_ids(targets: &[(String, String)]) -> Vec<&str> {
+    let mut seen = BTreeSet::new();
+    targets
+        .iter()
+        .map(|(step_id, _)| step_id.as_str())
+        .filter(|step_id| seen.insert(*step_id))
+        .collect()
 }
 
 impl PersistedState {
@@ -386,7 +411,7 @@ impl PersistedState {
         from_step_id: &str,
         path: &str,
         to_step_id: &str,
-    ) -> Result<HandoffFollowUpResult, String> {
+    ) -> Result<StepFollowUp, String> {
         if from_step_id == to_step_id {
             return Err(format!(
                 "Cannot hand off a follow-up to the same step '{to_step_id}'."
@@ -420,17 +445,12 @@ impl PersistedState {
             item.clone()
         };
 
-        let handed = upsert_handed_off_item(
+        Ok(upsert_handed_off_item(
             &mut self.steps[to_idx].follow_ups,
             &source_item,
             from_step_id,
             to_owner,
-        );
-        Ok(HandoffFollowUpResult {
-            from_step_id: from_step_id.to_owned(),
-            to_step_id: to_step_id.to_owned(),
-            follow_up: handed,
-        })
+        ))
     }
 
     pub(super) fn reopen_follow_up(
@@ -438,14 +458,7 @@ impl PersistedState {
         step_id: &str,
         path: &str,
         reason: Option<&str>,
-        read_watermark_seq: Option<u64>,
-        target_hash: Option<String>,
     ) -> Result<StepFollowUp, String> {
-        let resolved_cursor_hash = if target_hash.is_none() {
-            resolve_cursor_manifest_digest(&self.follow_up_cursors, path)
-        } else {
-            None
-        };
         let idx = self.step_index(step_id)?;
         let mut previous_dest: Option<String> = None;
         let updated = {
@@ -457,19 +470,13 @@ impl PersistedState {
             if item.status == FollowUpStatus::HandedOff {
                 previous_dest = item.handed_to_step.take();
             }
-            let previous_resolved_hash = item.resolved_target_hash.take();
+            item.resolved_target_hash = None;
             item.status = FollowUpStatus::Open;
             item.session_id = None;
-            item.read_watermark_seq = match read_watermark_seq {
-                Some(seq) => seq,
-                None => item.read_watermark_seq.max(self.latest_read_seq),
-            };
-            item.target_hash_at_open = match target_hash {
-                Some(hash) => Some(hash),
-                None => resolved_cursor_hash
-                    .or(previous_resolved_hash)
-                    .or_else(|| item.target_hash_at_open.clone()),
-            };
+            item.read_watermark_seq = item.read_watermark_seq.max(self.latest_read_seq);
+            // The file as the next observation finds it becomes the reopened
+            // item's baseline: only a later change or read settles it.
+            item.target_hash_at_open = None;
             if let Some(dismissal) = item.dismissal.as_mut() {
                 dismissal.reopened_at = Some(Utc::now().to_rfc3339());
                 dismissal.reopened_reason = reason
@@ -578,6 +585,11 @@ fn clear_open_items(
                 }
                 push_unique(&mut summary.cleared_changed, &item.path);
                 continue;
+            }
+            if item.target_hash_at_open.is_none()
+                && let Some(Some(current)) = probed
+            {
+                item.target_hash_at_open = Some(current.clone());
             }
             if compatible && let Some(&resolved_hash) = read_map.get(item.path.as_str()) {
                 item.status = FollowUpStatus::LookedAt;
@@ -955,54 +967,4 @@ fn push_unique(list: &mut Vec<String>, path: &str) {
     if !list.iter().any(|entry| entry == path) {
         list.push(path.to_owned());
     }
-}
-
-fn normalize_follow_up_path(path: &str) -> String {
-    let replaced = path.replace('\\', "/");
-    let mut trimmed = replaced.as_str();
-    while let Some(rest) = trimmed.strip_prefix("./") {
-        trimmed = rest;
-    }
-    trimmed.to_owned()
-}
-
-fn resolve_cursor_manifest_digest(
-    cursors: &BTreeMap<String, FollowUpCursor>,
-    path: &str,
-) -> Option<String> {
-    let normalized = normalize_follow_up_path(path);
-    let latest_entries = cursors
-        .values()
-        .filter_map(|cursor| {
-            let snapshot = cursor.snapshot.as_ref()?;
-            let entries = snapshot
-                .get("manifest")
-                .and_then(|manifest| manifest.get("entries"))
-                .and_then(serde_json::Value::as_object)?;
-            let captured_at_ms = snapshot
-                .get("captured_at_ms")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            Some(((cursor.journal_seq, captured_at_ms), entries))
-        })
-        .max_by_key(|(order, _)| *order)
-        .map(|(_, entries)| entries)?;
-    let entry = latest_entries
-        .get(&normalized)
-        .or_else(|| latest_entries.get(path))
-        .or_else(|| {
-            latest_entries
-                .iter()
-                .find(|(key, _)| normalize_follow_up_path(key) == normalized)
-                .map(|(_, val)| val)
-        })?;
-    if entry.get("kind").and_then(serde_json::Value::as_str) == Some("missing") {
-        return None;
-    }
-    entry
-        .get("digest")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|digest| !digest.is_empty())
-        .map(str::to_owned)
 }

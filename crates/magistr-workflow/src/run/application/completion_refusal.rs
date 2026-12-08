@@ -104,7 +104,7 @@ impl fmt::Display for CompletionRefusal {
                 }
                 write!(
                     f,
-                    "\nRead or edit each listed file, dismiss it with a reason, or hand it off to a pending step before trying again."
+                    "\nRead or edit each listed file, or settle them with one `run_follow_up` call that names all their paths: dismiss them with one reason, or hand them off to a pending step. Then try again."
                 )
             }
         }

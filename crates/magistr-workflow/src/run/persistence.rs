@@ -17,7 +17,7 @@ use crate::run::domain::step::Step;
 #[path = "persistence_upgrade.rs"]
 mod upgrade;
 
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PersistedState {

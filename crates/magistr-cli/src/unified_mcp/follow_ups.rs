@@ -89,8 +89,16 @@ pub(crate) struct WorkflowFollowUpProbe {
 #[derive(Debug, Deserialize)]
 pub(crate) struct WorkflowCursor {
     #[serde(default)]
-    pub(crate) snapshot: Option<Value>,
+    pub(crate) revision: Option<String>,
     #[serde(default)]
+    pub(crate) journal_seq: u64,
+}
+
+/// Where a session's follow-up observation stopped: the revision of the
+/// workspace observation and the journal position it covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionCursor {
+    pub(crate) revision: String,
     pub(crate) journal_seq: u64,
 }
 
@@ -338,25 +346,25 @@ async fn ensure_baseline_before_mutation(
     let probe = probe_workflow(service, meta, session_id, cancel.clone()).await?;
     if let Some(probe) = probe.as_ref().filter(|p| p.has_open_run) {
         if let Some(cursor) = probe.cursors.get(session_id) {
-            if let Some(snapshot) = cursor.snapshot.as_ref() {
-                let mut fallback = service.fallback_snapshots.lock().await;
-                fallback.entry(session_id.to_owned()).or_insert_with(|| {
-                    json!({
-                        "snapshot": snapshot.clone(),
-                        "journal_seq": cursor.journal_seq,
-                    })
-                });
+            if let Some(revision) = cursor.revision.as_ref() {
+                let mut fallback = service.fallback_cursors.lock().await;
+                fallback
+                    .entry(session_id.to_owned())
+                    .or_insert_with(|| SessionCursor {
+                        revision: revision.clone(),
+                        journal_seq: cursor.journal_seq,
+                    });
             }
             return Ok(());
         }
         if let Some((ws_out, _)) = sync_once(service, meta, session_id, probe, true, cancel).await?
         {
-            store_fallback_snapshot(service, session_id, &ws_out).await;
+            store_fallback_cursor(service, session_id, &ws_out).await;
         }
         return Ok(());
     }
     let has_fallback = {
-        let fallback = service.fallback_snapshots.lock().await;
+        let fallback = service.fallback_cursors.lock().await;
         fallback.contains_key(session_id)
     };
     if has_fallback {
@@ -367,7 +375,7 @@ async fn ensure_baseline_before_mutation(
         meta,
         WorkspaceSyncRequest {
             session_id,
-            previous_snapshot: None,
+            previous_revision: None,
             since_journal_seq: 0,
             initialize_only: true,
             open_probes: &[],
@@ -376,7 +384,7 @@ async fn ensure_baseline_before_mutation(
     )
     .await?
     {
-        store_fallback_snapshot(service, session_id, &ws_out).await;
+        store_fallback_cursor(service, session_id, &ws_out).await;
     }
     Ok(())
 }
@@ -401,7 +409,7 @@ async fn reconcile(
     else {
         return Ok(());
     };
-    store_fallback_snapshot(service, session_id, &ws_out).await;
+    store_fallback_cursor(service, session_id, &ws_out).await;
     if let Some(tracker) = tracker {
         tracker.prune_cleared(&wf_summary.cleared_looked_at, &wf_summary.cleared_changed);
     }
@@ -424,7 +432,7 @@ async fn reconcile_mutation(
             return Ok(());
         };
         tracker.ran_reconcile = true;
-        store_fallback_snapshot(service, session_id, &ws_out).await;
+        store_fallback_cursor(service, session_id, &ws_out).await;
         let caused = if !wf_summary.caused_follow_ups.is_empty() {
             wf_summary.caused_follow_ups
         } else if wf_summary.skipped_foreign_session || probe.active_step_id.is_none() {
@@ -440,28 +448,19 @@ async fn reconcile_mutation(
         return Ok(());
     }
 
-    let (previous_snapshot, since_journal_seq) = {
-        let fallback = service.fallback_snapshots.lock().await;
-        fallback
-            .get(session_id)
-            .map(|cursor| {
-                (
-                    cursor.get("snapshot").cloned(),
-                    cursor
-                        .get("journal_seq")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                )
-            })
-            .unwrap_or((None, 0))
+    let (previous_revision, since_journal_seq) = {
+        let fallback = service.fallback_cursors.lock().await;
+        fallback.get(session_id).map_or((None, 0), |cursor| {
+            (Some(cursor.revision.clone()), cursor.journal_seq)
+        })
     };
-    let initialize_only = previous_snapshot.is_none();
+    let initialize_only = previous_revision.is_none();
     let Some(ws_out) = call_workspace_follow_up_sync_peer(
         &service.workspace,
         meta,
         WorkspaceSyncRequest {
             session_id,
-            previous_snapshot,
+            previous_revision,
             since_journal_seq,
             initialize_only,
             open_probes: &[],
@@ -473,7 +472,7 @@ async fn reconcile_mutation(
         return Ok(());
     };
     tracker.ran_reconcile = true;
-    store_fallback_snapshot(service, session_id, &ws_out).await;
+    store_fallback_cursor(service, session_id, &ws_out).await;
     let caused = if initialize_only {
         Vec::new()
     } else {
@@ -591,10 +590,10 @@ pub(crate) async fn sync_once_peers(
 ) -> Result<Option<(FollowUpSyncOutput, FollowUpSyncSummary)>, ErrorData> {
     let cursor = probe.cursors.get(session_id);
     let initialize_only = force_initialize_only || cursor.is_none();
-    let previous_snapshot = if initialize_only {
+    let previous_revision = if initialize_only {
         None
     } else {
-        cursor.and_then(|c| c.snapshot.clone())
+        cursor.and_then(|c| c.revision.clone())
     };
     let since_journal_seq = cursor.map_or(0, |c| c.journal_seq);
     let open_probes: Vec<Value> = probe
@@ -614,7 +613,7 @@ pub(crate) async fn sync_once_peers(
         meta,
         WorkspaceSyncRequest {
             session_id,
-            previous_snapshot,
+            previous_revision,
             since_journal_seq,
             initialize_only,
             open_probes: &open_probes,
@@ -652,7 +651,7 @@ pub(crate) async fn sync_once_peers(
 
 struct WorkspaceSyncRequest<'a> {
     session_id: &'a str,
-    previous_snapshot: Option<Value>,
+    previous_revision: Option<String>,
     since_journal_seq: u64,
     initialize_only: bool,
     open_probes: &'a [Value],
@@ -666,7 +665,7 @@ async fn call_workspace_follow_up_sync_peer(
 ) -> Result<Option<FollowUpSyncOutput>, ErrorData> {
     let ws_params = json!({
         "session_id": request.session_id,
-        "previous_snapshot": request.previous_snapshot,
+        "previous_revision": request.previous_revision,
         "since_journal_seq": request.since_journal_seq,
         "initialize_only": request.initialize_only,
         "open_probes": request.open_probes,
@@ -690,17 +689,15 @@ async fn call_workspace_follow_up_sync_peer(
     Ok(Some(output))
 }
 
-async fn store_fallback_snapshot(service: &Service, session_id: &str, output: &FollowUpSyncOutput) {
-    if let Ok(snapshot) = serde_json::to_value(&output.current_snapshot) {
-        let mut fallback = service.fallback_snapshots.lock().await;
-        fallback.insert(
-            session_id.to_owned(),
-            json!({
-                "snapshot": snapshot,
-                "journal_seq": output.latest_journal_seq,
-            }),
-        );
-    }
+async fn store_fallback_cursor(service: &Service, session_id: &str, output: &FollowUpSyncOutput) {
+    let mut fallback = service.fallback_cursors.lock().await;
+    fallback.insert(
+        session_id.to_owned(),
+        SessionCursor {
+            revision: output.current_revision.clone(),
+            journal_seq: output.latest_journal_seq,
+        },
+    );
 }
 
 fn candidates_to_follow_ups(output: &FollowUpSyncOutput, session_id: &str) -> Vec<StepFollowUp> {
@@ -797,11 +794,10 @@ fn map_workspace_sync_to_workflow(
             })
         })
         .collect();
-    let current_snapshot = serde_json::to_value(&output.current_snapshot).map_err(client::error)?;
     Ok(json!({
         "session_id": session_id,
         "cursor": {
-            "snapshot": current_snapshot,
+            "revision": output.current_revision,
             "journal_seq": output.latest_journal_seq,
         },
         "latest_read_seq": output.latest_read_seq,

@@ -19,9 +19,11 @@ pub(crate) struct FollowUpArgs {
     #[serde(default)]
     #[schemars(required, !default)]
     pub(crate) action: FollowUpAction,
-    #[serde(default)]
+    /// The follow-up items to act on, one path or a list. One call handles
+    /// them together: a dismissal records one decision note for all of them.
+    #[serde(default, deserialize_with = "crate::infra::coerce::string_or_seq")]
     #[schemars(required, !default)]
-    pub(crate) path: String,
+    pub(crate) paths: Vec<String>,
     #[serde(default)]
     pub(crate) step_id: Option<String>,
     #[serde(default)]

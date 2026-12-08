@@ -36,7 +36,9 @@ pub(super) struct Service {
     pub catalog: Arc<tokio::sync::RwLock<Catalog>>,
     pub session_id: String,
     pub follow_up_sync_lock: Arc<tokio::sync::Mutex<()>>,
-    pub fallback_snapshots: Arc<tokio::sync::Mutex<BTreeMap<String, Value>>>,
+    /// Where each session's follow-up observation stopped while no run is open.
+    pub fallback_cursors:
+        Arc<tokio::sync::Mutex<BTreeMap<String, super::follow_ups::SessionCursor>>>,
     pub(super) access: super::Access,
     pub(super) forward: ForwardClient,
     pub(super) info: ServerConfig,
@@ -157,7 +159,7 @@ async fn serve(
         catalog: Arc::new(tokio::sync::RwLock::new(catalog)),
         session_id,
         follow_up_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
-        fallback_snapshots: Arc::default(),
+        fallback_cursors: Arc::default(),
         access,
         forward,
         info,

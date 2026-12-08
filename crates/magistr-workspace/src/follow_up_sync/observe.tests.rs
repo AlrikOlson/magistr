@@ -66,7 +66,7 @@ async fn observe_follow_ups_tracks_candidates_watermarks_and_read_clearances() {
     let baseline = service
         .observe_follow_ups(&FollowUpSyncInput {
             session_id: "sess-a".to_owned(),
-            previous_snapshot: None,
+            previous_revision: None,
             since_journal_seq: 0,
             initialize_only: true,
             open_probes: Vec::new(),
@@ -97,7 +97,7 @@ async fn observe_follow_ups_tracks_candidates_watermarks_and_read_clearances() {
     let after_edit = service
         .observe_follow_ups(&FollowUpSyncInput {
             session_id: "sess-a".to_owned(),
-            previous_snapshot: Some(baseline.current_snapshot.clone()),
+            previous_revision: Some(baseline.current_revision.clone()),
             since_journal_seq: baseline.latest_journal_seq,
             initialize_only: false,
             open_probes: Vec::new(),
@@ -146,7 +146,7 @@ async fn observe_follow_ups_tracks_candidates_watermarks_and_read_clearances() {
     let before_reread = service
         .observe_follow_ups(&FollowUpSyncInput {
             session_id: "sess-a".to_owned(),
-            previous_snapshot: Some(after_edit.current_snapshot.clone()),
+            previous_revision: Some(after_edit.current_revision.clone()),
             since_journal_seq: after_edit.latest_journal_seq,
             initialize_only: false,
             open_probes: probes.clone(),
@@ -167,7 +167,7 @@ async fn observe_follow_ups_tracks_candidates_watermarks_and_read_clearances() {
     let after_reread = service
         .observe_follow_ups(&FollowUpSyncInput {
             session_id: "sess-a".to_owned(),
-            previous_snapshot: Some(before_reread.current_snapshot.clone()),
+            previous_revision: Some(before_reread.current_revision.clone()),
             since_journal_seq: before_reread.latest_journal_seq,
             initialize_only: false,
             open_probes: probes,
@@ -195,7 +195,7 @@ async fn observe_follow_ups_never_proposes_a_file_the_same_change_wrote() {
     let baseline = service
         .observe_follow_ups(&FollowUpSyncInput {
             session_id: "sess-a".to_owned(),
-            previous_snapshot: None,
+            previous_revision: None,
             since_journal_seq: 0,
             initialize_only: true,
             open_probes: Vec::new(),
@@ -216,7 +216,7 @@ async fn observe_follow_ups_never_proposes_a_file_the_same_change_wrote() {
     let observed = service
         .observe_follow_ups(&FollowUpSyncInput {
             session_id: "sess-a".to_owned(),
-            previous_snapshot: Some(baseline.current_snapshot.clone()),
+            previous_revision: Some(baseline.current_revision.clone()),
             since_journal_seq: baseline.latest_journal_seq,
             initialize_only: false,
             open_probes: Vec::new(),
@@ -256,7 +256,7 @@ async fn observe_follow_ups_isolates_foreign_sessions_and_tracks_external_edits(
     let base_b = service
         .observe_follow_ups(&FollowUpSyncInput {
             session_id: "sess-b".to_owned(),
-            previous_snapshot: None,
+            previous_revision: None,
             since_journal_seq: 0,
             initialize_only: true,
             open_probes: Vec::new(),
@@ -285,7 +285,7 @@ async fn observe_follow_ups_isolates_foreign_sessions_and_tracks_external_edits(
     let obs_b = service
         .observe_follow_ups(&FollowUpSyncInput {
             session_id: "sess-b".to_owned(),
-            previous_snapshot: Some(base_b.current_snapshot.clone()),
+            previous_revision: Some(base_b.current_revision.clone()),
             since_journal_seq: base_b.latest_journal_seq,
             initialize_only: false,
             open_probes: Vec::new(),
@@ -310,7 +310,7 @@ async fn observe_follow_ups_isolates_foreign_sessions_and_tracks_external_edits(
     let obs_b2 = service
         .observe_follow_ups(&FollowUpSyncInput {
             session_id: "sess-b".to_owned(),
-            previous_snapshot: Some(obs_b.current_snapshot.clone()),
+            previous_revision: Some(obs_b.current_revision.clone()),
             since_journal_seq: obs_b.latest_journal_seq,
             initialize_only: false,
             open_probes: Vec::new(),
@@ -608,7 +608,9 @@ async fn observe_outside_changes_seeds_and_recovers_turn_cursor() {
     assert!(from_corrupt.initialized_baseline);
 
     let other_dir = tempfile::tempdir().expect("foreign dir");
-    let mut foreign_snapshot = from_corrupt.current_snapshot.clone();
+    let mut foreign_snapshot = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("observe");
     foreign_snapshot.identity.root = other_dir.path().canonicalize().expect("canonical foreign");
     let foreign_cursor = serde_json::json!({
         "snapshot": foreign_snapshot,
@@ -638,6 +640,96 @@ async fn observe_outside_changes_seeds_and_recovers_turn_cursor() {
     assert!(!while_closed.initialized_baseline);
     assert_eq!(while_closed.outside_files, vec!["notes.txt".to_owned()]);
     reopened.shutdown().await.expect("final shutdown");
+}
+
+#[tokio::test]
+async fn an_inline_turn_cursor_moves_its_observation_to_the_archive_and_keeps_observing() {
+    let dir = make_workspace();
+    let service = WorkspaceService::open(test_options(dir.path()))
+        .await
+        .expect("open workspace");
+    let cursor_path = service.state_dir().join("turn-cursor.json");
+    let earlier = service
+        .source_snapshot(SelectionPolicy::default())
+        .expect("observe");
+    let inline = serde_json::json!({ "snapshot": earlier, "journal_seq": 0 });
+    std::fs::write(
+        &cursor_path,
+        serde_json::to_vec(&inline).expect("serialize"),
+    )
+    .expect("write a cursor in the earlier format");
+    write_rel(
+        dir.path(),
+        "notes.txt",
+        "edited-after-the-earlier-cursor
+",
+    );
+
+    let observed = service
+        .observe_outside_changes(&OutsideChangesInput::default())
+        .await
+        .expect("observe from the earlier cursor");
+
+    assert!(
+        !observed.initialized_baseline,
+        "the earlier baseline is kept"
+    );
+    assert_eq!(observed.outside_files, vec!["notes.txt".to_owned()]);
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cursor_path).expect("read cursor"))
+            .expect("parse cursor");
+    assert!(stored.get("snapshot").is_none(), "{stored}");
+    assert_eq!(
+        stored["revision"],
+        serde_json::json!(observed.current_revision)
+    );
+    service.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_follow_up_pass_from_an_observation_no_longer_kept_starts_again_and_says_so() {
+    let dir = make_workspace();
+    let service = WorkspaceService::open(test_options(dir.path()))
+        .await
+        .expect("open workspace");
+    let missing = "0".repeat(64);
+    write_rel(
+        dir.path(),
+        "notes.txt",
+        "changed
+",
+    );
+
+    let observed = service
+        .observe_follow_ups(&FollowUpSyncInput {
+            session_id: "sess-a".to_owned(),
+            previous_revision: Some(missing.clone()),
+            since_journal_seq: 0,
+            initialize_only: false,
+            open_probes: Vec::new(),
+        })
+        .await
+        .expect("observe from a revision the archive lacks");
+
+    assert!(observed.candidates.is_empty());
+    assert!(
+        observed.notes.iter().any(|note| note.contains(&missing)),
+        "{:?}",
+        observed.notes
+    );
+    let next = service
+        .observe_follow_ups(&FollowUpSyncInput {
+            session_id: "sess-a".to_owned(),
+            previous_revision: Some(observed.current_revision.clone()),
+            since_journal_seq: observed.latest_journal_seq,
+            initialize_only: false,
+            open_probes: Vec::new(),
+        })
+        .await
+        .expect("observe from the new baseline");
+    assert!(next.notes.is_empty(), "{:?}", next.notes);
+    assert_eq!(next.current_revision, observed.current_revision);
+    service.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]

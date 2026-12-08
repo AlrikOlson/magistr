@@ -1,18 +1,14 @@
 use magistr_workflow_contracts::Observed;
 
 use crate::decision::domain::{NextAction, Note};
-use crate::run::domain::{
-    artifact::Artifact,
-    follow_up::{FollowUpStatus, StepFollowUp},
-    step::Step,
-};
+use crate::run::domain::{artifact::Artifact, follow_up::FollowUpStatus, step::Step};
 
 use super::commands::run_error_from_completion_refusal;
 use super::completion::{StepCompletionGuard, collect_step_open_follow_ups};
 use super::{
-    ApplyFollowUpSync, CompletionRefusal, DismissedFollowUpResult, FollowUpDeliveryReport,
-    FollowUpProbeSnapshot, FollowUpSyncSummary, HandoffFollowUpResult, RunError, RunUseCases,
-    StepFollowUpsView,
+    ApplyFollowUpSync, CompletionRefusal, DismissedFollowUps, FollowUpDeliveryReport,
+    FollowUpOnStep, FollowUpProbeSnapshot, FollowUpSyncSummary, HandedOffFollowUps, RunError,
+    RunUseCases, StepFollowUpsView,
 };
 
 impl RunUseCases {
@@ -125,104 +121,98 @@ impl RunUseCases {
         Ok(engine.steps.iter().map(view_for_step).collect())
     }
 
-    pub fn dismiss_follow_up(
+    /// Dismiss the named follow-up items under one reason: one decision note
+    /// records the reason for all of them, and one transaction dismisses them.
+    /// Every path must resolve to an item before anything is recorded.
+    pub fn dismiss_follow_ups(
         &self,
         step_id: Option<&str>,
-        path: &str,
+        paths: &[String],
         reason: &str,
-    ) -> Result<Observed<DismissedFollowUpResult>, RunError> {
+    ) -> Result<Observed<DismissedFollowUps>, RunError> {
         let trimmed_reason = reason.trim();
         if trimmed_reason.is_empty() {
             return Err(RunError::invalid_args("A dismissal reason is required."));
         }
-        let trimmed_path = path.trim();
-        if trimmed_path.is_empty() {
-            return Err(RunError::invalid_args("A follow-up path is required."));
-        }
+        let paths = follow_up_paths(paths)?;
         let decision = self.decision.as_ref().ok_or_else(|| {
             RunError::refused(
                 "decision_unavailable",
-                "Cannot dismiss this follow-up because the decision log is not connected.",
+                "Cannot dismiss follow-ups because the decision log is not connected.",
             )
         })?;
-        let resolved_step_id = {
+        let targets = {
             let engine = self.lock()?;
-            resolve_dismiss_step(&engine.steps, step_id, trimmed_path)?
+            paths
+                .iter()
+                .map(|path| {
+                    Ok((
+                        resolve_dismiss_step(&engine.steps, step_id, path)?,
+                        path.clone(),
+                    ))
+                })
+                .collect::<Result<Vec<_>, RunError>>()?
         };
         let recorded = decision
-            .record(dismiss_decision_note(
-                &resolved_step_id,
-                trimmed_path,
-                trimmed_reason,
-            ))
+            .record(dismiss_decision_note(&targets, trimmed_reason))
             .map_err(|error| RunError::refused("decision_failed", error.to_string()))?;
         let decision_note = u64::from(recorded.note.note);
-        let observed = self.lock()?.dismiss_follow_up(
-            &resolved_step_id,
-            trimmed_path,
-            trimmed_reason,
+        let observed = self
+            .lock()?
+            .dismiss_follow_ups(&targets, trimmed_reason, decision_note)?;
+        Ok(observed.map(|follow_ups| DismissedFollowUps {
             decision_note,
-        )?;
-        Ok(observed.map(|follow_up| DismissedFollowUpResult {
-            step_id: resolved_step_id,
-            decision_note,
-            follow_up,
+            follow_ups,
         }))
     }
 
-    pub fn handoff_follow_up(
+    /// Hand off the named follow-up items from one step to a pending step.
+    pub fn handoff_follow_ups(
         &self,
         from_step_id: Option<&str>,
-        path: &str,
+        paths: &[String],
         to_step_id: &str,
-    ) -> Result<Observed<HandoffFollowUpResult>, RunError> {
-        let trimmed_path = path.trim();
-        if trimmed_path.is_empty() {
-            return Err(RunError::invalid_args("A follow-up path is required."));
-        }
+    ) -> Result<Observed<HandedOffFollowUps>, RunError> {
+        let paths = follow_up_paths(paths)?;
         let trimmed_to = to_step_id.trim();
         if trimmed_to.is_empty() {
             return Err(RunError::invalid_args("A destination step id is required."));
         }
         self.lock()?
-            .handoff_follow_up(from_step_id, trimmed_path, trimmed_to)
+            .handoff_follow_ups(from_step_id, &paths, trimmed_to)
     }
 
-    pub fn reopen_follow_up(
+    /// Reopen the named follow-up items.
+    pub fn reopen_follow_ups(
         &self,
         step_id: Option<&str>,
-        path: &str,
+        paths: &[String],
         reason: Option<&str>,
-        read_watermark_seq: Option<u64>,
-        target_hash: Option<String>,
-    ) -> Result<Observed<StepFollowUp>, RunError> {
-        self.reopen_follow_up_with_step(step_id, path, reason, read_watermark_seq, target_hash)
-            .map(|observed| observed.map(|(_, item)| item))
-    }
-
-    pub fn reopen_follow_up_with_step(
-        &self,
-        step_id: Option<&str>,
-        path: &str,
-        reason: Option<&str>,
-        read_watermark_seq: Option<u64>,
-        target_hash: Option<String>,
-    ) -> Result<Observed<(String, StepFollowUp)>, RunError> {
-        let trimmed_path = path.trim();
-        if trimmed_path.is_empty() {
-            return Err(RunError::invalid_args("A follow-up path is required."));
-        }
-        if self.follow_ups.is_some() && (read_watermark_seq.is_none() || target_hash.is_none()) {
+    ) -> Result<Observed<Vec<FollowUpOnStep>>, RunError> {
+        let paths = follow_up_paths(paths)?;
+        if self.follow_ups.is_some() {
             let _ = self.sync_follow_ups_from_port(None)?;
         }
-        self.lock()?.reopen_follow_up_with_step(
-            step_id,
-            trimmed_path,
-            reason,
-            read_watermark_seq,
-            target_hash,
-        )
+        self.lock()?.reopen_follow_ups(step_id, &paths, reason)
     }
+}
+
+/// The trimmed paths a follow-up command names, each once, in the order given.
+fn follow_up_paths(paths: &[String]) -> Result<Vec<String>, RunError> {
+    let mut named: Vec<String> = Vec::with_capacity(paths.len());
+    for path in paths {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err(RunError::invalid_args("A follow-up path cannot be empty."));
+        }
+        if !named.iter().any(|seen| seen == trimmed) {
+            named.push(trimmed.to_owned());
+        }
+    }
+    if named.is_empty() {
+        return Err(RunError::invalid_args("Name at least one follow-up path."));
+    }
+    Ok(named)
 }
 
 fn view_for_step(step: &Step) -> StepFollowUpsView {
@@ -301,16 +291,29 @@ fn resolve_dismiss_step(
     }
 }
 
-fn dismiss_decision_note(step_id: &str, path: &str, reason: &str) -> Note {
+/// One note for every item dismissed under one reason. `targets` holds
+/// `(step id, path)` pairs and is never empty.
+fn dismiss_decision_note(targets: &[(String, String)], reason: &str) -> Note {
+    let step_id = targets.first().map_or("", |(step_id, _)| step_id.as_str());
+    let items = targets
+        .iter()
+        .map(|(step, path)| format!("`{path}` on step `{step}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let what = if targets.len() == 1 {
+        "follow-up"
+    } else {
+        "follow-ups"
+    };
     Note {
         note: 0,
         estimated_total: 1,
         purpose: "decision".to_owned(),
-        context: format!("Follow-up `{path}` on step `{step_id}`."),
-        thought: format!("Therefore `{path}` on step `{step_id}` can be dismissed."),
-        outcome: format!("Dismissed follow-up `{path}` on step `{step_id}`."),
+        context: format!("The {what} {items}."),
+        thought: format!("Therefore the {what} can be dismissed."),
+        outcome: format!("Dismissed the {what} {items}."),
         next_action: NextAction::Text(format!("Continue step `{step_id}`.")),
-        rationale: format!("To record dismissal of `{path}`: {reason}"),
+        rationale: format!("To record why the {what} need no change: {reason}"),
         confidence: None,
         uncertainty_notes: None,
         revises_note: None,

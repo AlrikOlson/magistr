@@ -2,6 +2,6 @@
 # A RECORD, NOT A CHECK — nothing here is asserted. The ceiling is
 # tools_list_payload_stays_within_budget; this file is the slope.
 tools 57
-wire_bytes 154988
-model_facing_bytes 57251
-description_bytes 28145
+wire_bytes 155480
+model_facing_bytes 57573
+description_bytes 28285

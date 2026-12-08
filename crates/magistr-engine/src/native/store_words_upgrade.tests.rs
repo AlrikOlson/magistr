@@ -95,7 +95,7 @@ fn the_run_store_moves_once_and_keeps_its_original() {
     let run = read(data.join(format!(
         "run/executions/{EXECUTION}/sessions/{PROJECT}.json"
     )));
-    assert_eq!(run["schema_version"], 7);
+    assert_eq!(run["schema_version"], 8);
     assert_eq!(run["goal"]["status"], "finished");
     assert!(run.get("objective").is_none() && run.get("tasks").is_none());
     assert_eq!(run["steps"][0]["status"], "done");
@@ -565,7 +565,7 @@ fn an_interrupted_move_keeps_exact_staged_records_and_rebuilds_the_rest() {
     assert!(!data.join("run/sessions/.staging-abc123").exists());
     assert_eq!(
         read(data.join(format!("run/sessions/{PROJECT}.json")))["schema_version"],
-        7
+        8
     );
 }
 
@@ -849,13 +849,13 @@ fn check_results_saved_before_the_check_words_convert_with_their_run_document() 
     let config =
         NativeConfig::from_lookup(&root, |_| None).with_data_dir(dir.path().join("data/workflow"));
     let data = config.data_dir().to_path_buf();
-    // Version 7 changes no words in the run document itself, so the real
+    // Versions 7 and 8 change no words in the run document itself, so the real
     // version-2 document converted and stamped 6 is what version 6 wrote.
     let current =
         magistr_workflow::run::persistence::Persistence::upgrade_document(RUN, PROJECT).unwrap();
     let current = String::from_utf8(current).unwrap();
     let run = current
-        .replacen("\"schema_version\":7", "\"schema_version\":6", 1)
+        .replacen("\"schema_version\":8", "\"schema_version\":6", 1)
         .into_bytes();
     assert_ne!(run, current.as_bytes(), "the version leads the document");
     let id = json(CHECK_WORDS)["id"].as_str().unwrap().to_owned();
@@ -887,7 +887,7 @@ fn check_results_saved_before_the_check_words_convert_with_their_run_document() 
     let mut before = original.clone();
     before.as_object_mut().unwrap().remove("gate");
     assert_eq!(rest, before, "only the check's name moves");
-    assert_eq!(read(document.clone())["schema_version"], 7);
+    assert_eq!(read(document.clone())["schema_version"], 8);
     let backups = data.join("backups/before-check-words/run/executions");
     assert_eq!(
         fs::read(backups.join(format!("{execution}/check_results/{PROJECT}/{id}.json"))).unwrap(),

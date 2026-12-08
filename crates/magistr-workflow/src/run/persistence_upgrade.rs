@@ -11,18 +11,20 @@ impl Persistence {
     /// requests `request:` instead of `signal:`. Version 6 changes no words in
     /// the document: version 7 marks that the execution's check results name
     /// their check `check`, which [`Self::upgrade_check_result`] converts
-    /// before the document is republished. Current readers stay strict and
+    /// before the document is republished. Versions 1 to 7 drop the workspace
+    /// observation a follow-up cursor carried inline (see
+    /// [`drop_inline_observations`]). Current readers stay strict and
     /// never invent identities. The caller holds the owner/document locks and
     /// retains the original bytes.
     pub fn upgrade_document(bytes: &[u8], project_id: &str) -> Result<Vec<u8>, ReadError> {
         let mut value: Value = serde_json::from_slice(bytes).map_err(schema)?;
         let version = value["schema_version"].as_u64();
         match version {
-            Some(1..=6) => {
+            Some(1..=7) => {
                 // Run documents never stored run references as strings, so only
                 // the plan task, note and request prefixes change here.
                 let words = match version {
-                    Some(6) => None,
+                    Some(6 | 7) => None,
                     Some(5) => Some(crate::infra::StoredRefWords::BeforeRequestWords),
                     Some(4) => Some(crate::infra::StoredRefWords::BeforeDecisionWords),
                     _ => Some(crate::infra::StoredRefWords::BeforePlanWords),
@@ -33,9 +35,10 @@ impl Persistence {
                 if matches!(version, Some(1 | 2)) {
                     rename_document_words(&mut value)?;
                 }
-                if !matches!(version, Some(5 | 6)) {
+                if !matches!(version, Some(5..=7)) {
                     for_each_cycle(&mut value, rename_note_words)?;
                 }
+                for_each_cycle(&mut value, drop_inline_observations)?;
                 if version == Some(1) {
                     upgrade_cycle(&mut value, project_id)?;
                     let object = value
@@ -112,6 +115,25 @@ fn for_each_cycle(
                 .as_object_mut()
                 .ok_or_else(|| schema("Expected a saved cycle."))?;
             rename(cycle)?;
+        }
+    }
+    Ok(())
+}
+
+/// A version 8 cursor names its workspace observation by revision, and the
+/// workspace keeps the observation. An earlier cursor carried the whole
+/// observation, about a megabyte per session in every saved cycle. The
+/// observation is dropped and the journal position kept, so that session's
+/// next pass starts a new baseline. Sessions belong to one server process, and
+/// installing this version starts a new one, so no live session reads these
+/// cursors again.
+fn drop_inline_observations(cycle: &mut serde_json::Map<String, Value>) -> Result<(), ReadError> {
+    if let Some(cursors) = cycle
+        .get_mut("follow_up_cursors")
+        .and_then(Value::as_object_mut)
+    {
+        for cursor in cursors.values_mut().filter_map(Value::as_object_mut) {
+            cursor.remove("snapshot");
         }
     }
     Ok(())
