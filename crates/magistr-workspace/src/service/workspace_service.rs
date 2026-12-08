@@ -47,7 +47,7 @@ use crate::{
     },
     read_record::{
         ReadQueryMatch, ReadQueryRange, ReadRecordOptions, ReadRecordStats, ReadRecordStore,
-        RecordedRead, from_read_response, from_search_response, normalize_path,
+        RecordedRead, from_read_response, from_search_response,
     },
     snapshot::{
         ChangeKind, EntryKind, ManifestEntry, MutationReceipt, SelectionPolicy, SnapshotBlobStore,
@@ -868,6 +868,7 @@ impl WorkspaceService {
                     .await?;
                 follow_up_observe::map_candidates_and_notes(
                     report,
+                    &follow_up_observe::interval_paths(&effective_before, &current_snapshot),
                     &current_snapshot,
                     latest_read_seq,
                     crate::diagnostics::now_unix_ms(),
@@ -994,28 +995,20 @@ impl WorkspaceService {
             &journal_entries,
             None,
         );
-        let outside_files: Vec<String> = fast_forwarded
-            .manifest
-            .changes_to(&current_snapshot.manifest)
-            .into_iter()
-            .map(|change| normalize_path(&change.path))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let candidates = if outside_files.is_empty() {
+        let outside = follow_up_observe::interval_paths(&fast_forwarded, &current_snapshot);
+        let candidates = if outside.is_empty() {
             Vec::new()
         } else {
             let report = self
                 .affected_candidates(&fast_forwarded, &current_snapshot)
                 .await?;
-            let (mut mapped, _) = follow_up_observe::map_candidates_and_notes(
+            let (mapped, _) = follow_up_observe::map_candidates_and_notes(
                 report,
+                &outside,
                 &current_snapshot,
                 latest_read_seq,
                 crate::diagnostics::now_unix_ms(),
             );
-            let outside_set: BTreeSet<&str> = outside_files.iter().map(String::as_str).collect();
-            mapped.retain(|cand| !outside_set.contains(cand.path.as_str()));
             mapped
         };
         follow_up_outside::write_turn_cursor(
@@ -1024,7 +1017,7 @@ impl WorkspaceService {
             latest_journal_seq,
         )?;
         Ok(OutsideChangesOutput {
-            outside_files,
+            outside_files: outside.into_iter().collect(),
             candidates,
             current_snapshot,
             latest_journal_seq,

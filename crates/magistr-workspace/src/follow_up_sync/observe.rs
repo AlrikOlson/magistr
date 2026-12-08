@@ -150,9 +150,23 @@ pub(crate) fn fast_forward_journal_changes(
     effective
 }
 
-/// Map `AffectedCandidatesReport` into sync candidates stamped with the current watermark.
+/// The normalized paths that differ between `before` and `after`: the files an
+/// observed interval wrote, whichever tool wrote them.
+pub(crate) fn interval_paths(before: &SourceSnapshot, after: &SourceSnapshot) -> BTreeSet<String> {
+    before
+        .manifest
+        .changes_to(&after.manifest)
+        .into_iter()
+        .map(|change| normalize_path(&change.path))
+        .collect()
+}
+
+/// Map `AffectedCandidatesReport` into sync candidates stamped with the current
+/// watermark. A follow-up names a file the observed interval left alone: a file
+/// in `interval` was written with the change, so it is never proposed for review.
 pub(crate) fn map_candidates_and_notes(
     report: AffectedCandidatesReport,
+    interval: &BTreeSet<String>,
     current: &SourceSnapshot,
     read_watermark_seq: u64,
     affected_at_ms: u64,
@@ -161,6 +175,7 @@ pub(crate) fn map_candidates_and_notes(
         .blocking
         .into_iter()
         .chain(report.shown)
+        .filter(|cand| !interval.contains(&normalize_path(&cand.path)))
         .map(|cand| map_candidate(cand, current, read_watermark_seq, affected_at_ms))
         .collect();
     (candidates, report.notes)

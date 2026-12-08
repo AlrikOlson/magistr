@@ -1085,6 +1085,37 @@ fn same_file_conditional_definitions_block_while_distinct_source_files_stay_show
 }
 
 #[test]
+fn an_added_symbol_is_listed_without_blocking() {
+    let mut corpus = MockCorpus::default();
+    corpus
+        .add_file("src/api.rs", "pub fn fresh_fn() {}\n", &[])
+        .add_file(
+            "src/user.rs",
+            "use crate::api::fresh_fn;\nfn r() { fresh_fn(); }\n",
+            &["crate::api"],
+        )
+        .add_def("fresh_fn", "src/api.rs", 1);
+    let report = report_for_file(
+        "src/api.rs",
+        vec![],
+        vec![],
+        vec![sym_change("fresh_fn", "function", SymbolChangeKind::Added)],
+    );
+
+    let out = compute_affected_candidates(&report, &corpus, &AffectedCandidatesOptions::default())
+        .expect("compute");
+
+    assert!(out.blocking.is_empty(), "{:?}", out.blocking);
+    let user = out
+        .shown
+        .iter()
+        .find(|c| c.path == "src/user.rs")
+        .expect("the mention is still listed");
+    assert_eq!(user.disposition, CandidateDisposition::Shown);
+    assert_eq!(user.definition_count, Some(1));
+}
+
+#[test]
 fn sort_matches_prefers_signature_changed_over_body_changed_on_ties() {
     let mut corpus = MockCorpus::default();
     corpus

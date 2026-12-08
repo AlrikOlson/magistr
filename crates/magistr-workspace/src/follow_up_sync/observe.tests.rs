@@ -185,6 +185,66 @@ async fn observe_follow_ups_tracks_candidates_watermarks_and_read_clearances() {
 }
 
 #[tokio::test]
+async fn observe_follow_ups_never_proposes_a_file_the_same_change_wrote() {
+    // A cherry-pick or another tool writes a signature change and its caller's
+    // update in one interval, outside any session's edits.
+    let dir = make_workspace();
+    let service = WorkspaceService::open(test_options(dir.path()))
+        .await
+        .expect("open workspace");
+    let baseline = service
+        .observe_follow_ups(&FollowUpSyncInput {
+            session_id: "sess-a".to_owned(),
+            previous_snapshot: None,
+            since_journal_seq: 0,
+            initialize_only: true,
+            open_probes: Vec::new(),
+        })
+        .await
+        .expect("initialize baseline");
+    write_rel(
+        dir.path(),
+        "src/lib.rs",
+        "#[cfg(test)]\n#[path = \"../tests/lib_test.rs\"]\nmod tests;\n\npub fn compute(x: i32, delta: i32) -> i32 {\n    x + delta\n}\n",
+    );
+    write_rel(
+        dir.path(),
+        "src/caller.rs",
+        "use crate::lib::compute;\n\npub fn run_compute() -> i32 {\n    compute(41, 1)\n}\n",
+    );
+
+    let observed = service
+        .observe_follow_ups(&FollowUpSyncInput {
+            session_id: "sess-a".to_owned(),
+            previous_snapshot: Some(baseline.current_snapshot.clone()),
+            since_journal_seq: baseline.latest_journal_seq,
+            initialize_only: false,
+            open_probes: Vec::new(),
+        })
+        .await
+        .expect("observe the change");
+
+    assert!(observed.edited_files.is_empty());
+    let paths: Vec<&str> = observed
+        .candidates
+        .iter()
+        .map(|c| c.path.as_str())
+        .collect();
+    assert!(
+        !paths.contains(&"src/caller.rs") && !paths.contains(&"src/lib.rs"),
+        "files the change wrote are part of it: {paths:?}"
+    );
+    let untouched_test = observed
+        .candidates
+        .iter()
+        .find(|c| c.path == "tests/lib_test.rs")
+        .expect("the untouched paired test is still proposed");
+    assert_eq!(untouched_test.disposition, CandidateDisposition::Blocking);
+
+    service.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn observe_follow_ups_isolates_foreign_sessions_and_tracks_external_edits() {
     let dir = make_workspace();
     let service = WorkspaceService::open(test_options(dir.path()))

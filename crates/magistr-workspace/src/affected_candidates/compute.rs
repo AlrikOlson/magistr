@@ -159,6 +159,8 @@ impl<'a> WorkState<'a> {
 }
 
 /// Compute affected candidates across code, tests, and docs from `changed`.
+/// An added symbol cannot leave another file stale, so its mentions are listed
+/// without blocking.
 pub(crate) fn compute_affected_candidates(
     changed: &ChangedSymbolsReport,
     corpus: &dyn CandidateCorpus,
@@ -327,6 +329,9 @@ fn process_changed_symbol(
     file: &ChangedFileSymbols,
     sym: &SymbolChange,
 ) -> Result<(), WorkspaceError> {
+    // Code that names a symbol before it existed meant another definition or
+    // was written with the change; either way the addition left it valid.
+    let may_block = sym.change != SymbolChangeKind::Added;
     if let Some((_, member)) = sym.name.rsplit_once("::") {
         let (bare_rows, bare_truncated) = state.corpus.definitions(member, 64)?;
         let bare_defs = effective_definition_count(
@@ -338,7 +343,7 @@ fn process_changed_symbol(
             bare_truncated,
         );
         if bare_defs == 1 {
-            run_symbol_query(state, file, sym, member, Some(1), true, None)?;
+            run_symbol_query(state, file, sym, member, Some(1), may_block, None)?;
             return Ok(());
         }
         let (qual_rows, qual_truncated) = state.corpus.definitions(&sym.name, 64)?;
@@ -350,7 +355,15 @@ fn process_changed_symbol(
             &qual_rows,
             qual_truncated,
         );
-        let matched = run_symbol_query(state, file, sym, &sym.name, Some(qual_defs), true, None)?;
+        let matched = run_symbol_query(
+            state,
+            file,
+            sym,
+            &sym.name,
+            Some(qual_defs),
+            may_block,
+            None,
+        )?;
         if !state.scan_exhausted && member.len() >= 2 {
             run_symbol_query(
                 state,
@@ -369,7 +382,15 @@ fn process_changed_symbol(
     let def_count = effective_definition_count(
         &sym.name, &sym.kind, sym.change, &file.path, &rows, truncated,
     );
-    run_symbol_query(state, file, sym, &sym.name, Some(def_count), true, None)?;
+    run_symbol_query(
+        state,
+        file,
+        sym,
+        &sym.name,
+        Some(def_count),
+        may_block,
+        None,
+    )?;
     Ok(())
 }
 
