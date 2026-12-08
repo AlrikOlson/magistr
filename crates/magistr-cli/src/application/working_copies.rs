@@ -93,7 +93,7 @@ impl WorkingCopies {
         let mut locked = None;
         for field in records.split('\0') {
             if let Some(value) = field.strip_prefix("worktree ") {
-                path = Some(PathBuf::from(value));
+                path = Some(resolved(Path::new(value)));
             } else if let Some(value) = field.strip_prefix("branch refs/heads/") {
                 branch = Some(value.to_owned());
             } else if field == "locked" {
@@ -140,18 +140,7 @@ impl WorkingCopies {
 
     fn copy(&self, path: &Path) -> Result<WorkingCopy, WorkingCopyError> {
         let absolute = std::path::absolute(path).map_err(operation)?;
-        let path = absolute
-            .canonicalize()
-            .or_else(|_| {
-                let parent = absolute
-                    .parent()
-                    .ok_or_else(|| std::io::Error::other("Missing parent directory."))?;
-                let name = absolute
-                    .file_name()
-                    .ok_or_else(|| std::io::Error::other("Missing directory name."))?;
-                Ok::<_, std::io::Error>(parent.canonicalize()?.join(name))
-            })
-            .map_err(operation)?;
+        let path = canonical(&absolute).map_err(operation)?;
         self.list()?
             .into_iter()
             .find(|copy| copy.path == path)
@@ -233,6 +222,27 @@ fn freeze(root: &Path) -> Result<(WorkingCopyLease, ServerLock), WorkingCopyErro
     let source =
         ServerLock::acquire(root.join(".magistr/workspace/server.lock")).map_err(operation)?;
     Ok((work, source))
+}
+
+/// A working copy's place in the one spelling every comparison uses: the
+/// canonical path, or for a missing directory its canonical parent and name.
+fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().or_else(|_| {
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("Missing parent directory."))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("Missing directory name."))?;
+        Ok(parent.canonicalize()?.join(name))
+    })
+}
+
+/// A path Git reported, in the spelling [`canonical`] gives. Git writes
+/// `C:/...` on Windows while canonical paths there are `\\?\C:\...`; a path
+/// that cannot be resolved at all is kept as Git wrote it.
+fn resolved(path: &Path) -> PathBuf {
+    canonical(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(test)]
