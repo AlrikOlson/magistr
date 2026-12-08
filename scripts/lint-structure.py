@@ -38,14 +38,14 @@ def cohesive(tree, relative, text):
     if parent is None:
         errors.append(f"{prefix} but no parent facade declares `mod {name};`")
     elif pattern(rf"^\s*pub mod {name};").search(tree.read(parent)):
-        errors.append(f"{prefix} through a public module path (`pub mod {name};` in {parent}); declare it privately and re-export it")
+        errors.append(f"{prefix} through a public module path (`pub mod {name};` in {parent.as_posix()}); declare it privately and re-export it")
     elif not pattern(rf"^\s*pub(\([a-z]+\))? use (self::)?{name}::").search(tree.read(parent)):
-        errors.append(f"{prefix} but {parent} re-exports none of them (`pub use {name}::…`)")
+        errors.append(f"{prefix} but {parent.as_posix()} re-exports none of them (`pub use {name}::…`)")
     first = next((line for line in text.splitlines() if line.strip()), "")
     if not first.startswith("//!"):
         errors.append(f"{prefix} without a `//!` module doc naming what the items decide together and why they change together")
     if not (tree.root / tests).is_file():
-        errors.append(f"{prefix} without its companion tests {tests}")
+        errors.append(f"{prefix} without its companion tests {tests.as_posix()}")
     return errors
 
 
