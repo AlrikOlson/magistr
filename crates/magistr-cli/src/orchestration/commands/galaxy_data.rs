@@ -88,8 +88,15 @@ pub(crate) fn directory_name(dir: &Path) -> String {
 }
 
 /// The directory a session recorded, when it still holds a Magistr project.
+/// Trailing separators are dropped first: a verbatim Windows path (`\\?\`)
+/// reads `/` as part of the name, so `newer/` would name another directory.
 fn recorded_project(recorded: &str) -> Option<PathBuf> {
-    let path = Path::new(recorded);
+    let trimmed = recorded.trim_end_matches(['/', '\\']);
+    let path = if trimmed.is_empty() || trimmed.ends_with(':') {
+        Path::new(recorded)
+    } else {
+        Path::new(trimmed)
+    };
     if !path.is_absolute() {
         return None;
     }
