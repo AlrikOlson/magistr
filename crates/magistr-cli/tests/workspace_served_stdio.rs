@@ -126,13 +126,24 @@ async fn the_binary_serves_the_workspace_over_its_own_stdio() {
     assert!(status.success(), "{status}");
 }
 
+/// How this platform words a missing file. Unix (`ENOENT`) and Windows
+/// (`ERROR_FILE_NOT_FOUND`) both number it 2.
+fn missing_file_words() -> String {
+    let text = std::io::Error::from_raw_os_error(2).to_string();
+    text.split(" (os error")
+        .next()
+        .unwrap_or(&text)
+        .trim_end_matches('.')
+        .to_owned()
+}
+
 #[test]
 fn missing_roots_and_malformed_configuration_are_refused() {
     let dir = tempfile::tempdir().expect("scratch");
     let missing = served(&dir.path().join("absent")).output().expect("run");
     assert!(!missing.status.success());
     assert!(
-        String::from_utf8_lossy(&missing.stderr).contains("No such file"),
+        String::from_utf8_lossy(&missing.stderr).contains(&missing_file_words()),
         "{}",
         String::from_utf8_lossy(&missing.stderr)
     );

@@ -1,5 +1,16 @@
 use super::*;
 
+/// How this platform words a missing file. Unix (`ENOENT`) and Windows
+/// (`ERROR_FILE_NOT_FOUND`) both number it 2.
+fn missing_file_words() -> String {
+    let text = std::io::Error::from_raw_os_error(2).to_string();
+    text.split(" (os error")
+        .next()
+        .unwrap_or(&text)
+        .trim_end_matches('.')
+        .to_owned()
+}
+
 #[tokio::test]
 async fn a_refusal_routes_nothing_says_why_and_releases_nothing() {
     let held = WorkspaceAdmission::Refused(SourceRefusal::OwnerElsewhere);
@@ -40,6 +51,6 @@ async fn a_missing_root_is_not_admitted_rather_than_an_error() {
             admission.report()
         );
     };
-    assert!(reason.contains("No such file or directory"), "{reason}");
+    assert!(reason.contains(&missing_file_words()), "{reason}");
     assert!(!admission.source_route().is_admitted());
 }
